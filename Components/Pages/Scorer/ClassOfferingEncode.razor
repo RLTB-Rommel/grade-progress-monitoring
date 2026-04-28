@@ -245,7 +245,17 @@ else
         selectedItem = itemsForSelectedComponent
             .FirstOrDefault(x => x.ComponentItemId == selectedItemId);
 
-        if (selectedItem is null) return;
+        if (selectedItem is null)
+        {
+            canEditSelectedItem = false;
+            return;
+        }
+
+        canEditSelectedItem =
+            isAdmin ||
+            (selectedItem.IsOpenForEncoding &&
+             !selectedItem.IsLocked &&
+             !selectedItem.IsApproved);
 
         await LoadExistingScoresAsync();
     }
