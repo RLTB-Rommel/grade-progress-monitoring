@@ -108,13 +108,14 @@ else
                 <th style="width:130px;">Equivalent</th>
                 <th style="width:170px;">Remarks</th>
                 <th style="width:140px;">Link Status</th>
+                <th style="width:130px;">Action</th>
             </tr>
         </thead>
         <tbody>
             @if (filteredGrades.Count == 0)
             {
                 <tr>
-                    <td colspan="7" class="text-muted">No matching records found.</td>
+                    <td colspan="8" class="text-muted">No matching records found.</td>
                 </tr>
             }
             else
@@ -146,6 +147,13 @@ else
                             {
                                 <span class="badge bg-success">Linked</span>
                             }
+                        </td>
+                        <td>
+                            <button class="btn btn-sm btn-outline-primary"
+                                    type="button"
+                                    @onclick="() => ViewDetails(s.EnrollmentId)">
+                                View Details
+                            </button>
                         </td>
                     </tr>
                 }
@@ -238,6 +246,7 @@ else
 
             studentGrades.Add(new StudentGradeSummary
             {
+                EnrollmentId = enrollment.EnrollmentId,
                 StudentNo = enrollment.StudentNo,
                 StudentName = enrollment.StudentName,
                 Section = enrollment.Section ?? "",
@@ -310,6 +319,11 @@ else
             : filteredGrades.OrderByDescending(x => x.TotalPercent).ToList();
 
         gradeSortAsc = !gradeSortAsc;
+    }
+
+    private void ViewDetails(int enrollmentId)
+    {
+        Nav.NavigateTo($"/admin/classoffering/{Id}/grades/enrollment/{enrollmentId}");
     }
 
     private List<GradeRow> BuildRowsForStudent(
@@ -552,6 +566,7 @@ else
 
     private sealed class StudentGradeSummary
     {
+        public int EnrollmentId { get; set; }
         public string StudentNo { get; set; } = "";
         public string StudentName { get; set; } = "";
         public string Section { get; set; } = "";
