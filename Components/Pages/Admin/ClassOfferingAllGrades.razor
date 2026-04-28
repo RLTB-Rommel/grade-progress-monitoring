@@ -1,0 +1,573 @@
+﻿@page "/admin/classoffering/{Id:int}/grades"
+@rendermode InteractiveServer
+
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.AspNetCore.Authorization
+
+@attribute [Authorize(Roles = "Admin")]
+
+@inject ApplicationDbContext Db
+@inject NavigationManager Nav
+
+<h3>Admin View: Overall Student Grades</h3>
+
+@if (loading)
+{
+    <p>Loading grades...</p>
+}
+else if (offering is null)
+{
+    <p class="text-danger">Class offering not found.</p>
+}
+else
+{
+    <div style="margin-bottom:12px;">
+        <p style="margin:0;"><b>@offering.SubjectCode</b> — @offering.SubjectTitle</p>
+        <p style="margin:0;">@offering.CourseYearSection • @offering.Term / @offering.SchoolYear • <b>@offering.ClassType</b></p>
+
+        <button class="btn btn-outline-secondary mt-2" @onclick="Back">Back</button>
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-md-3">
+            <div class="card">
+                <div class="card-body">
+                    <div class="text-muted">Students</div>
+                    <h4>@filteredGrades.Count</h4>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-3">
+            <div class="card">
+                <div class="card-body">
+                    <div class="text-muted">Passing</div>
+                    <h4 class="text-success">@filteredGrades.Count(x => x.TotalPercent >= 75)</h4>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-3">
+            <div class="card">
+                <div class="card-body">
+                    <div class="text-muted">At Risk / Failing</div>
+                    <h4 class="text-danger">@filteredGrades.Count(x => x.TotalPercent < 75)</h4>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-3">
+            <div class="card">
+                <div class="card-body">
+                    <div class="text-muted">Class Average</div>
+                    <h4>@ClassAverage.ToString("0.##")%</h4>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
+        <input class="form-control"
+               style="max-width:320px;"
+               placeholder="Search student name or number..."
+               @bind="searchText"
+               @bind:event="oninput"
+               @bind:after="ApplyFilters" />
+
+        <select class="form-control" style="max-width:220px;" @bind="statusFilter" @bind:after="ApplyFilters">
+            <option value="All">All Status</option>
+            <option value="Passing">Passing</option>
+            <option value="Failing">At Risk / Failing</option>
+            <option value="Linked">Linked Only</option>
+            <option value="NotLinked">Not Linked Only</option>
+        </select>
+
+        <button class="btn btn-outline-primary" type="button" @onclick="SortByName">
+            Sort Name @NameSortIcon
+        </button>
+
+        <button class="btn btn-outline-primary" type="button" @onclick="SortByGrade">
+            Sort Grade @GradeSortIcon
+        </button>
+
+        <button class="btn btn-outline-secondary" type="button" @onclick="ResetFilters">
+            Reset
+        </button>
+    </div>
+
+    <table class="table table-striped table-hover table-sm">
+        <thead>
+            <tr>
+                <th style="width:140px;">Student No</th>
+                <th>Student Name</th>
+                <th style="width:140px;">Section</th>
+                <th style="width:140px;">Overall %</th>
+                <th style="width:130px;">Equivalent</th>
+                <th style="width:170px;">Remarks</th>
+                <th style="width:140px;">Link Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            @if (filteredGrades.Count == 0)
+            {
+                <tr>
+                    <td colspan="7" class="text-muted">No matching records found.</td>
+                </tr>
+            }
+            else
+            {
+                @foreach (var s in filteredGrades)
+                {
+                    <tr>
+                        <td>@s.StudentNo</td>
+                        <td>@s.StudentName</td>
+                        <td>@s.Section</td>
+                        <td><b>@s.TotalPercent.ToString("0.##")%</b></td>
+                        <td><b>@s.GradeEquivalent</b></td>
+                        <td>
+                            @if (s.TotalPercent >= 75)
+                            {
+                                <span class="badge bg-success">Passing</span>
+                            }
+                            else
+                            {
+                                <span class="badge bg-danger">At Risk / Failing</span>
+                            }
+                        </td>
+                        <td>
+                            @if (string.IsNullOrWhiteSpace(s.StudentUserId))
+                            {
+                                <span class="badge bg-secondary">Not Linked</span>
+                            }
+                            else
+                            {
+                                <span class="badge bg-success">Linked</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private bool loading = true;
+    private ClassOffering? offering;
+
+    private List<StudentGradeSummary> studentGrades = new();
+    private List<StudentGradeSummary> filteredGrades = new();
+
+    private string searchText = "";
+    private string statusFilter = "All";
+
+    private bool nameSortAsc = true;
+    private bool gradeSortAsc = false;
+
+    private string NameSortIcon => nameSortAsc ? "▲" : "▼";
+    private string GradeSortIcon => gradeSortAsc ? "▲" : "▼";
+
+    private decimal ClassAverage =>
+        filteredGrades.Count == 0 ? 0m : filteredGrades.Average(x => x.TotalPercent);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+
+        offering = await Db.ClassOfferings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.ClassOfferingId == Id);
+
+        if (offering is null)
+        {
+            loading = false;
+            return;
+        }
+
+        var enrollments = await Db.Enrollments
+            .AsNoTracking()
+            .Where(e => e.ClassOfferingId == Id)
+            .OrderBy(e => e.StudentName)
+            .ToListAsync();
+
+        var components = await Db.GradingComponents
+            .AsNoTracking()
+            .Where(c => c.ClassOfferingId == Id && c.IsEnabled)
+            .OrderBy(c => c.ComponentType)
+            .ToListAsync();
+
+        var componentIds = components.Select(c => c.GradingComponentId).ToList();
+
+        var items = await Db.ComponentItems
+            .AsNoTracking()
+            .Where(i => componentIds.Contains(i.GradingComponentId))
+            .OrderBy(i => i.GradingComponentId)
+            .ThenBy(i => i.OrderNo)
+            .ToListAsync();
+
+        var itemIds = items.Select(i => i.ComponentItemId).ToList();
+
+        var linkedUserIds = enrollments
+            .Where(e => !string.IsNullOrWhiteSpace(e.StudentUserId))
+            .Select(e => e.StudentUserId!)
+            .Distinct()
+            .ToList();
+
+        var scores = await Db.ScoreEntries
+            .AsNoTracking()
+            .Where(s => linkedUserIds.Contains(s.StudentUserId) &&
+                        itemIds.Contains(s.ComponentItemId))
+            .ToListAsync();
+
+        studentGrades.Clear();
+
+        foreach (var enrollment in enrollments)
+        {
+            var rows = BuildRowsForStudent(enrollment, components, items, scores);
+            var totalPercent = ComputeTotalPercent(rows);
+
+            studentGrades.Add(new StudentGradeSummary
+            {
+                StudentNo = enrollment.StudentNo,
+                StudentName = enrollment.StudentName,
+                Section = enrollment.Section ?? "",
+                StudentUserId = enrollment.StudentUserId ?? "",
+                TotalPercent = totalPercent,
+                GradeEquivalent = ToGradeEquivalent(totalPercent)
+            });
+        }
+
+        filteredGrades = studentGrades
+            .OrderBy(x => x.StudentName)
+            .ToList();
+
+        loading = false;
+    }
+
+    private void ApplyFilters()
+    {
+        IEnumerable<StudentGradeSummary> query = studentGrades;
+
+        if (!string.IsNullOrWhiteSpace(searchText))
+        {
+            var key = searchText.Trim();
+
+            query = query.Where(x =>
+                x.StudentName.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+                x.StudentNo.Contains(key, StringComparison.OrdinalIgnoreCase));
+        }
+
+        query = statusFilter switch
+        {
+            "Passing" => query.Where(x => x.TotalPercent >= 75),
+            "Failing" => query.Where(x => x.TotalPercent < 75),
+            "Linked" => query.Where(x => !string.IsNullOrWhiteSpace(x.StudentUserId)),
+            "NotLinked" => query.Where(x => string.IsNullOrWhiteSpace(x.StudentUserId)),
+            _ => query
+        };
+
+        filteredGrades = query
+            .OrderBy(x => x.StudentName)
+            .ToList();
+    }
+
+    private void ResetFilters()
+    {
+        searchText = "";
+        statusFilter = "All";
+
+        filteredGrades = studentGrades
+            .OrderBy(x => x.StudentName)
+            .ToList();
+
+        nameSortAsc = true;
+        gradeSortAsc = false;
+    }
+
+    private void SortByName()
+    {
+        filteredGrades = nameSortAsc
+            ? filteredGrades.OrderBy(x => x.StudentName).ToList()
+            : filteredGrades.OrderByDescending(x => x.StudentName).ToList();
+
+        nameSortAsc = !nameSortAsc;
+    }
+
+    private void SortByGrade()
+    {
+        filteredGrades = gradeSortAsc
+            ? filteredGrades.OrderBy(x => x.TotalPercent).ToList()
+            : filteredGrades.OrderByDescending(x => x.TotalPercent).ToList();
+
+        gradeSortAsc = !gradeSortAsc;
+    }
+
+    private List<GradeRow> BuildRowsForStudent(
+        Enrollment enrollment,
+        List<GradingComponent> components,
+        List<ComponentItem> items,
+        List<ScoreEntry> scores)
+    {
+        var rows = new List<GradeRow>();
+        var studentUserId = enrollment.StudentUserId ?? "";
+
+        foreach (var item in items)
+        {
+            var comp = components.First(c => c.GradingComponentId == item.GradingComponentId);
+
+            var entry = scores.FirstOrDefault(s =>
+                s.StudentUserId == studentUserId &&
+                s.ComponentItemId == item.ComponentItemId);
+
+            rows.Add(new GradeRow
+            {
+                GradingComponentId = comp.GradingComponentId,
+                ComponentType = comp.ComponentType,
+                ComponentName = GetComponentDisplayName(comp.ComponentType),
+                ComponentWeightPercent = comp.WeightPercent,
+                ItemLabel = item.Label,
+                MaxScore = item.MaxScore,
+                ActualScore = entry?.Score
+            });
+        }
+
+        return rows;
+    }
+
+    private decimal ComputeTotalPercent(List<GradeRow> rows)
+    {
+        decimal weightedStandingTotal = 0m;
+
+        var groups = rows.GroupBy(r => new
+        {
+            r.GradingComponentId,
+            r.ComponentType,
+            r.ComponentName,
+            r.ComponentWeightPercent
+        });
+
+        foreach (var g in groups)
+        {
+            decimal? compPercent;
+
+            if (g.Key.ComponentType == ComponentType.Quizzes)
+            {
+                compPercent = ComputeQuizzesPercentWithReplacement(g.ToList());
+            }
+            else if (g.Key.ComponentType == ComponentType.MajorOrPractical &&
+                     g.Key.ComponentName.Contains("Major", StringComparison.OrdinalIgnoreCase))
+            {
+                compPercent = ComputeMajorExamPercent25_25_50(g);
+            }
+            else
+            {
+                decimal earned = 0m;
+                decimal possible = 0m;
+
+                foreach (var r in g)
+                {
+                    if (!r.ActualScore.HasValue) continue;
+
+                    earned += Clamp(r.ActualScore.Value, 0, r.MaxScore);
+                    possible += r.MaxScore;
+                }
+
+                compPercent = possible <= 0m ? null : (earned / possible) * 100m;
+            }
+
+            var contribution = compPercent.HasValue
+                ? compPercent.Value * (g.Key.ComponentWeightPercent / 100m)
+                : 0m;
+
+            weightedStandingTotal += contribution;
+        }
+
+        return weightedStandingTotal;
+    }
+
+    private string GetComponentDisplayName(ComponentType t)
+    {
+        if (offering is null) return t.ToString();
+
+        return GradingTemplateService.GetComponentDisplayName(t, offering.ClassType);
+    }
+
+    private enum QuizPeriod { Prelim, Midterm, Finals, Unknown }
+    private enum QuizKind { Short, Long, Consideration, Other }
+
+    private static QuizPeriod GetQuizPeriod(string label)
+    {
+        if (label.StartsWith("Prelim", StringComparison.OrdinalIgnoreCase)) return QuizPeriod.Prelim;
+        if (label.StartsWith("Midterm", StringComparison.OrdinalIgnoreCase)) return QuizPeriod.Midterm;
+        if (label.StartsWith("Final", StringComparison.OrdinalIgnoreCase) ||
+            label.StartsWith("Finals", StringComparison.OrdinalIgnoreCase)) return QuizPeriod.Finals;
+
+        return QuizPeriod.Unknown;
+    }
+
+    private static QuizKind GetQuizKind(string label)
+    {
+        if (label.Contains("Short Quiz", StringComparison.OrdinalIgnoreCase)) return QuizKind.Short;
+        if (label.Contains("Long Quiz", StringComparison.OrdinalIgnoreCase)) return QuizKind.Long;
+        if (label.Contains("Consideration Quiz", StringComparison.OrdinalIgnoreCase)) return QuizKind.Consideration;
+
+        return QuizKind.Other;
+    }
+
+    private static decimal? ComputeQuizzesPercentWithReplacement(List<GradeRow> quizRows)
+    {
+        decimal earned = 0m;
+        decimal possible = 0m;
+
+        foreach (var pg in quizRows.GroupBy(r => GetQuizPeriod(r.ItemLabel)))
+        {
+            if (pg.Key == QuizPeriod.Unknown) continue;
+
+            var shortRow = pg.FirstOrDefault(r => GetQuizKind(r.ItemLabel) == QuizKind.Short);
+            var longRow = pg.FirstOrDefault(r => GetQuizKind(r.ItemLabel) == QuizKind.Long);
+            var consRow = pg.FirstOrDefault(r => GetQuizKind(r.ItemLabel) == QuizKind.Consideration);
+
+            decimal? shortPct = GetPercent(shortRow);
+            decimal? longPct = GetPercent(longRow);
+            decimal? consPct = GetPercent(consRow);
+
+            var slotRows = new List<(GradeRow row, decimal pct)>();
+
+            if (shortPct.HasValue && shortRow is not null)
+                slotRows.Add((shortRow, shortPct.Value));
+
+            if (longPct.HasValue && longRow is not null)
+                slotRows.Add((longRow, longPct.Value));
+
+            if (consPct.HasValue)
+            {
+                if (slotRows.Count >= 2)
+                {
+                    var idxLow = slotRows[0].pct <= slotRows[1].pct ? 0 : 1;
+
+                    if (consPct.Value > slotRows[idxLow].pct)
+                        slotRows[idxLow] = (slotRows[idxLow].row, consPct.Value);
+                }
+                else if (slotRows.Count == 1)
+                {
+                    if (consPct.Value > slotRows[0].pct)
+                        slotRows[0] = (slotRows[0].row, consPct.Value);
+                }
+                else if (consRow is not null)
+                {
+                    slotRows.Add((consRow, consPct.Value));
+                }
+            }
+
+            foreach (var (row, pct) in slotRows)
+            {
+                earned += pct * row.MaxScore;
+                possible += row.MaxScore;
+            }
+        }
+
+        return possible <= 0m ? null : (earned / possible) * 100m;
+    }
+
+    private static decimal? GetPercent(GradeRow? row)
+    {
+        if (row is null) return null;
+        if (!row.ActualScore.HasValue) return null;
+        if (row.MaxScore <= 0m) return null;
+
+        return Clamp(row.ActualScore.Value, 0, row.MaxScore) / row.MaxScore;
+    }
+
+    private static bool IsPrelim(string label) =>
+        label.StartsWith("Prelim", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsMidterm(string label) =>
+        label.StartsWith("Midterm", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsFinals(string label) =>
+        label.StartsWith("Final", StringComparison.OrdinalIgnoreCase) ||
+        label.StartsWith("Finals", StringComparison.OrdinalIgnoreCase);
+
+    private static decimal GetMajorExamFactor(string label)
+    {
+        if (IsPrelim(label)) return 0.25m;
+        if (IsMidterm(label)) return 0.25m;
+        if (IsFinals(label)) return 0.50m;
+
+        return 0m;
+    }
+
+    private static decimal? ComputeMajorExamPercent25_25_50(IEnumerable<GradeRow> examRows)
+    {
+        decimal weightedPctSum = 0m;
+        bool anyRecognized = false;
+
+        foreach (var r in examRows)
+        {
+            var factor = GetMajorExamFactor(r.ItemLabel);
+            if (factor <= 0m) continue;
+
+            anyRecognized = true;
+
+            if (!r.ActualScore.HasValue || r.MaxScore <= 0m)
+                continue;
+
+            var pct = Clamp(r.ActualScore.Value, 0, r.MaxScore) / r.MaxScore;
+            weightedPctSum += pct * factor;
+        }
+
+        if (!anyRecognized) return null;
+
+        return weightedPctSum * 100m;
+    }
+
+    private static decimal Clamp(decimal v, decimal min, decimal max)
+        => v < min ? min : v > max ? max : v;
+
+    private static string ToGradeEquivalent(decimal percent)
+    {
+        if (percent >= 96) return "1.00";
+        if (percent >= 93) return "1.25";
+        if (percent >= 90) return "1.50";
+        if (percent >= 87) return "1.75";
+        if (percent >= 84) return "2.00";
+        if (percent >= 81) return "2.25";
+        if (percent >= 78) return "2.50";
+        if (percent >= 75) return "3.00";
+
+        return "5.00";
+    }
+
+    private void Back() => Nav.NavigateTo("/admin/classofferings");
+
+    private sealed class StudentGradeSummary
+    {
+        public string StudentNo { get; set; } = "";
+        public string StudentName { get; set; } = "";
+        public string Section { get; set; } = "";
+        public string StudentUserId { get; set; } = "";
+        public decimal TotalPercent { get; set; }
+        public string GradeEquivalent { get; set; } = "—";
+    }
+
+    private sealed class GradeRow
+    {
+        public int GradingComponentId { get; set; }
+        public ComponentType ComponentType { get; set; }
+        public string ComponentName { get; set; } = "";
+        public decimal ComponentWeightPercent { get; set; }
+        public string ItemLabel { get; set; } = "";
+        public decimal MaxScore { get; set; }
+        public decimal? ActualScore { get; set; }
+    }
+}
