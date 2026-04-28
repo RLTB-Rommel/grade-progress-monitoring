@@ -77,7 +77,9 @@ else
                 <thead>
                     <tr>
                         <th>Student No</th>
-                        <th>Name</th>
+                        <th style="cursor:pointer;" @onclick="ToggleNameSort">
+                            Name @(_nameSortAsc ? "▲" : "▼")
+                        </th>
                         <th>Score (0..@selectedItem.MaxScore)</th>
                     </tr>
                 </thead>
@@ -120,6 +122,7 @@ else
 
     private bool loading = true;
     private bool saving = false;
+    private bool _nameSortAsc = true;
 
     private ClassOffering? offering;
     private List<GradingComponent> components = new();
@@ -235,7 +238,30 @@ else
             });
         }
 
-        grid = new ScoreGridModel { Rows = rows };
+        grid = new ScoreGridModel
+        {
+            Rows = rows
+                .OrderBy(x => x.StudentName)
+                .ToList()
+        };
+    }
+
+    private void ToggleNameSort()
+    {
+        if (_nameSortAsc)
+        {
+            grid.Rows = grid.Rows
+                .OrderBy(x => x.StudentName)
+                .ToList();
+        }
+        else
+        {
+            grid.Rows = grid.Rows
+                .OrderByDescending(x => x.StudentName)
+                .ToList();
+        }
+
+        _nameSortAsc = !_nameSortAsc;
     }
 
     private async Task SaveScoresAsync()
@@ -280,15 +306,15 @@ else
                         StudentUserId = row.StudentUserId,
                         Score = row.Score,
                         EncodedByUserId = currentUserId,
-                        EncodedAt = DateTime.UtcNow,   // ✅ FIXED
-                        UpdatedAt = DateTime.UtcNow    // ✅ FIXED
+                        EncodedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
                     });
                 }
                 else
                 {
                     entry.Score = row.Score;
                     entry.EncodedByUserId = currentUserId;
-                    entry.UpdatedAt = DateTime.UtcNow;  // ✅ FIXED
+                    entry.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
@@ -316,8 +342,12 @@ else
     private Dictionary<string, object> GetScoreInputAttributes(ScoreRow row)
     {
         var attrs = new Dictionary<string, object>();
+
         if (string.IsNullOrWhiteSpace(row.StudentUserId))
+        {
             attrs["disabled"] = "disabled";
+        }
+
         return attrs;
     }
 

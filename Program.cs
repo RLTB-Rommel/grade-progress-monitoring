@@ -15,6 +15,7 @@ var builder = WebApplication.CreateBuilder(args);
 // --------------------------------------------------
 // Razor Pages + Blazor
 // --------------------------------------------------
+builder.Services.AddScoped<GradebookService>();
 builder.Services.AddRazorPages();
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
