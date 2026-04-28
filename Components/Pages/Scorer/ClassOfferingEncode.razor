@@ -320,7 +320,77 @@ else
 
     private async Task SaveScoresAsync()
     {
-        // your existing save code unchanged
+        if (selectedItem is null) return;
+
+        saving = true;
+        message = null;
+
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var currentUserId = authState.User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        try
+        {
+            var existing = await Db.ScoreEntries
+                .Where(s => s.ComponentItemId == selectedItem.ComponentItemId)
+                .ToListAsync();
+
+            var byUserId = existing
+                .Where(x => !string.IsNullOrWhiteSpace(x.StudentUserId))
+                .GroupBy(x => x.StudentUserId)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.UpdatedAt).First());
+
+            foreach (var row in grid.Rows)
+            {
+                if (string.IsNullOrWhiteSpace(row.StudentUserId))
+                    continue;
+
+                if (!row.Score.HasValue)
+                {
+                    if (byUserId.TryGetValue(row.StudentUserId, out var removeEntry))
+                        Db.ScoreEntries.Remove(removeEntry);
+
+                    continue;
+                }
+
+                if (!byUserId.TryGetValue(row.StudentUserId, out var entry))
+                {
+                    Db.ScoreEntries.Add(new ScoreEntry
+                    {
+                        ComponentItemId = selectedItem.ComponentItemId,
+                        StudentUserId = row.StudentUserId,
+                        Score = row.Score,
+                        EncodedByUserId = currentUserId,
+                        EncodedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    });
+                }
+                else
+                {
+                    entry.Score = row.Score;
+                    entry.EncodedByUserId = currentUserId;
+                    entry.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+
+            await Db.SaveChangesAsync();
+
+            message = "Scores saved successfully.";
+            messageCss = "text-success";
+        }
+        catch (DbUpdateException ex)
+        {
+            message = $"Save failed: {ex.InnerException?.Message ?? ex.Message}";
+            messageCss = "text-danger";
+        }
+        catch (Exception ex)
+        {
+            message = ex.ToString();
+            messageCss = "text-danger";
+        }
+        finally
+        {
+            saving = false;
+        }
     }
 
     private Dictionary<string, object> SaveButtonAttributes
