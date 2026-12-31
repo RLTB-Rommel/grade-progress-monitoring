@@ -1,11 +1,12 @@
 ﻿/* Components/Layout/MainLayout.razor.css */
 
-/* Make sure layout never overflows sideways */
+/* Prevent horizontal overflow without breaking sticky positioning */
 .page {
     min-height: 100vh;
     width: 100%;
     max-width: 100%;
-    overflow-x: hidden;
+    overflow-x: clip;
+    overflow-y: visible;
 }
 
 /* ===== Mobile top bar ===== */
@@ -17,7 +18,7 @@
     align-items: center;
     gap: 12px;
     padding: 12px 16px;
-    background: #0a1f44; /* dark header so button is visible */
+    background: #0a1f44;
     color: #fff;
     border-bottom: 1px solid rgba(255,255,255,0.15);
 }
@@ -30,7 +31,7 @@
     text-overflow: ellipsis;
 }
 
-/* Hamburger button: always visible */
+/* Hamburger button */
 .ribbon-toggle {
     width: 44px;
     height: 44px;
@@ -55,12 +56,14 @@
         top: 0;
         left: 0;
         height: 100vh;
+        height: 100dvh;
         width: 300px;
         max-width: 85vw;
         transform: translateX(-110%);
         transition: transform 180ms ease;
-        z-index: 5000; /* above hero/banner */
-        overflow: hidden;
+        z-index: 5000;
+        overflow-y: auto;
+        overflow-x: hidden;
     }
 
         .sidebar.open {
@@ -75,7 +78,7 @@
     }
 }
 
-/* ===== Desktop: hide ribbon, show sidebar pinned ===== */
+/* ===== Desktop: stationary sidebar ===== */
 @media (min-width: 769px) {
 
     .mobile-ribbon {
@@ -84,17 +87,27 @@
 
     .page {
         display: grid;
-        grid-template-columns: 300px 1fr;
+        grid-template-columns: 300px minmax(0, 1fr);
+        align-items: start;
     }
 
     .sidebar {
         position: sticky;
         top: 0;
+        align-self: start;
         height: 100vh;
+        height: 100dvh;
         width: 300px;
         max-width: 300px;
         transform: none;
-        z-index: auto;
+        overflow-y: auto;
+        overflow-x: hidden;
+        z-index: 100;
+    }
+
+    main {
+        min-width: 0;
+        width: 100%;
     }
 
     .backdrop {

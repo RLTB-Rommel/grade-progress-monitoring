@@ -1,0 +1,556 @@
+@page "/admin/colleges/{CollegeId:int}/departments"
+
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
+
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(Microsoft.AspNetCore.Components.Web.RenderMode.InteractiveServer)
+
+@inject IServiceScopeFactory ScopeFactory
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Department Management | STRIDE</PageTitle>
+
+<h3>Department Management</h3>
+
+<a href="/admin/colleges"
+   class="btn btn-outline-secondary mb-3">
+    Back to Colleges
+</a>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        @message
+    </div>
+}
+
+@if (loading)
+{
+    <p>Loading departments...</p>
+}
+else if (selectedCollege is null)
+{
+    <div class="alert alert-warning">
+        College not found or unavailable.
+    </div>
+}
+else
+{
+    <div class="alert alert-primary">
+        <strong>@selectedCollege.Name</strong>
+        (@selectedCollege.Code)
+    </div>
+
+    @if (!selectedCollege.IsActive)
+    {
+        <div class="alert alert-warning">
+            This college is inactive. Department records
+            can be viewed but cannot be modified.
+        </div>
+    }
+
+    <!-- ADD / EDIT DEPARTMENT -->
+
+    <div class="card mb-4">
+
+        <div class="card-header">
+            <strong>
+                @(form.Id == 0
+                    ? "Add Department"
+                    : "Edit Department")
+            </strong>
+        </div>
+
+        <div class="card-body">
+
+            <EditForm Model="@form"
+                      OnValidSubmit="SaveAsync"
+                      FormName="department-form">
+
+                <DataAnnotationsValidator />
+                <ValidationSummary />
+
+                <fieldset disabled="@(busy || !selectedCollege.IsActive)">
+
+                    <div class="mb-3">
+
+                        <label class="form-label"
+                               for="departmentCode">
+                            Department Code
+                        </label>
+
+                        <InputText id="departmentCode"
+                                   class="form-control"
+                                   placeholder="e.g., EET"
+                                   @bind-Value="form.Code" />
+
+                        <ValidationMessage For="@(() => form.Code)" />
+
+                    </div>
+
+                    <div class="mb-3">
+
+                        <label class="form-label"
+                               for="departmentName">
+                            Department Name
+                        </label>
+
+                        <InputText id="departmentName"
+                                   class="form-control"
+                                   placeholder="e.g., Electrical Engineering Technology Department"
+                                   @bind-Value="form.Name" />
+
+                        <ValidationMessage For="@(() => form.Name)" />
+
+                    </div>
+
+                    <div class="form-check mb-3">
+
+                        <InputCheckbox id="departmentActive"
+                                       class="form-check-input"
+                                       @bind-Value="form.IsActive" />
+
+                        <label class="form-check-label"
+                               for="departmentActive">
+                            Active
+                        </label>
+
+                    </div>
+
+                    <button type="submit"
+                            class="btn btn-primary">
+
+                        @(busy ? "Saving..." :
+                            form.Id == 0
+                                ? "Save Department"
+                                : "Update Department")
+
+                    </button>
+
+                    <button type="button"
+                            class="btn btn-secondary ms-2"
+                            @onclick="ResetForm">
+                        Cancel
+                    </button>
+
+                </fieldset>
+
+            </EditForm>
+
+        </div>
+
+    </div>
+
+
+    <!-- REGISTERED DEPARTMENTS -->
+
+    <div class="card">
+
+        <div class="card-header">
+            <strong>
+                Registered Departments (@departments.Count)
+            </strong>
+        </div>
+
+        <div class="card-body">
+
+            @if (departments.Count == 0)
+            {
+                <p class="text-muted">
+                    No departments have been registered
+                    under this college.
+                </p>
+            }
+            else
+            {
+                <div class="table-responsive">
+
+                    <table class="table table-bordered table-hover">
+
+                        <thead class="table-light">
+
+                            <tr>
+                                <th>#</th>
+                                <th>Department Code</th>
+                                <th>Department Name</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody>
+
+                            @for (int i = 0; i < departments.Count; i++)
+                            {
+                                var department = departments[i];
+
+                                <tr @key="department.Id">
+
+                                    <td>@(i + 1)</td>
+
+                                    <td>@department.Code</td>
+
+                                    <td>@department.Name</td>
+
+                                    <td>
+
+                                        @if (department.IsActive)
+                                        {
+                                            <span class="badge bg-success">
+                                                Active
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge bg-secondary">
+                                                Inactive
+                                            </span>
+                                        }
+
+                                    </td>
+
+                                    <td>
+
+                                        <!-- EDIT DEPARTMENT -->
+
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-primary"
+                                                disabled="@(busy || !selectedCollege.IsActive)"
+                                                @onclick="() => EditDepartment(department)">
+                                            Edit
+                                        </button>
+
+
+                                        <!-- MANAGE ACADEMIC PROGRAMS -->
+
+                                        <a href="@($"/admin/departments/{department.Id}/programs")"
+                                           class="btn btn-sm btn-outline-success ms-1">
+                                            Programs
+                                        </a>
+
+                                    </td>
+
+                                </tr>
+                            }
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+            }
+
+        </div>
+
+    </div>
+}
+
+
+@code {
+
+    [Parameter]
+    public int CollegeId { get; set; }
+
+    private College? selectedCollege;
+
+    private List<Department> departments = new();
+
+    private DepartmentInput form = new();
+
+    private string? message;
+
+    private bool isError;
+
+    private bool busy;
+
+    private bool loading = true;
+
+
+    // ==================================================
+    // INITIALIZE PAGE
+    // ==================================================
+
+    protected override async Task OnParametersSetAsync()
+    {
+        loading = true;
+
+        selectedCollege = null;
+
+        departments.Clear();
+
+        ResetForm();
+
+        try
+        {
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            selectedCollege = await db.Colleges
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == CollegeId);
+
+            if (selectedCollege is not null)
+            {
+                await LoadDepartmentsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("DepartmentManagement")
+                .LogError(ex, "Unable to load departments.");
+
+            ShowMessage(
+                "Unable to load departments.",
+                true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+
+    // ==================================================
+    // LOAD DEPARTMENTS
+    // ==================================================
+
+    private async Task LoadDepartmentsAsync()
+    {
+        await using var scope =
+            ScopeFactory.CreateAsyncScope();
+
+        var db = scope.ServiceProvider
+            .GetRequiredService<ApplicationDbContext>();
+
+        departments = await db.Departments
+            .AsNoTracking()
+            .Where(d => d.CollegeId == CollegeId)
+            .OrderBy(d => d.Name)
+            .ThenBy(d => d.Code)
+            .ToListAsync();
+    }
+
+
+    // ==================================================
+    // SAVE OR UPDATE DEPARTMENT
+    // ==================================================
+
+    private async Task SaveAsync()
+    {
+        if (busy || loading || selectedCollege is null)
+            return;
+
+        busy = true;
+
+        message = null;
+
+        try
+        {
+            var code = form.Code.Trim().ToUpperInvariant();
+
+            var name = form.Name.Trim();
+
+            if (string.IsNullOrWhiteSpace(code) ||
+                string.IsNullOrWhiteSpace(name))
+            {
+                ShowMessage(
+                    "Department code and name are required.",
+                    true);
+
+                return;
+            }
+
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+
+            // Verify that the college is active.
+
+            bool activeCollege = await db.Colleges.AnyAsync(c =>
+                c.Id == CollegeId && c.IsActive);
+
+            if (!activeCollege)
+            {
+                ShowMessage(
+                    "The selected college is inactive or unavailable.",
+                    true);
+
+                return;
+            }
+
+
+            // Prevent duplicate department codes.
+
+            bool duplicate = await db.Departments.AnyAsync(d =>
+                d.CollegeId == CollegeId &&
+                d.Code == code &&
+                d.Id != form.Id);
+
+            if (duplicate)
+            {
+                ShowMessage(
+                    "This department code already exists under this college.",
+                    true);
+
+                return;
+            }
+
+            bool isNew = form.Id == 0;
+
+
+            // Register a new department.
+
+            if (isNew)
+            {
+                var department = new Department
+                {
+                    CollegeId = CollegeId,
+                    Code = code,
+                    Name = name,
+                    IsActive = form.IsActive
+                };
+
+                db.Departments.Add(department);
+            }
+
+
+            // Update an existing department.
+
+            else
+            {
+                var department = await db.Departments
+                    .FirstOrDefaultAsync(d =>
+                        d.Id == form.Id &&
+                        d.CollegeId == CollegeId);
+
+                if (department is null)
+                {
+                    ShowMessage(
+                        "Department record was not found.",
+                        true);
+
+                    return;
+                }
+
+                department.Code = code;
+
+                department.Name = name;
+
+                department.IsActive = form.IsActive;
+            }
+
+            await db.SaveChangesAsync();
+
+            form = new DepartmentInput();
+
+            ShowMessage(
+                isNew
+                    ? "Department successfully registered."
+                    : "Department successfully updated.",
+                false);
+
+            try
+            {
+                await LoadDepartmentsAsync();
+            }
+            catch (Exception ex)
+            {
+                LoggerFactory.CreateLogger("DepartmentManagement")
+                    .LogError(ex, "Unable to refresh departments.");
+
+                ShowMessage(
+                    "Department saved. Reload the page to refresh the list.",
+                    true);
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("DepartmentManagement")
+                .LogError(ex, "Unable to save department.");
+
+            ShowMessage(
+                "Unable to save the department. Please try again.",
+                true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+
+    // ==================================================
+    // EDIT DEPARTMENT
+    // ==================================================
+
+    private void EditDepartment(Department department)
+    {
+        form = new DepartmentInput
+        {
+            Id = department.Id,
+            Code = department.Code,
+            Name = department.Name,
+            IsActive = department.IsActive
+        };
+
+        message = null;
+    }
+
+
+    // ==================================================
+    // RESET FORM
+    // ==================================================
+
+    private void ResetForm()
+    {
+        form = new DepartmentInput();
+
+        message = null;
+    }
+
+
+    // ==================================================
+    // STATUS MESSAGE
+    // ==================================================
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+
+        isError = error;
+    }
+
+
+    // ==================================================
+    // FORM INPUT MODEL
+    // ==================================================
+
+    private sealed class DepartmentInput
+    {
+        public int Id { get; set; }
+
+        [Required(ErrorMessage = "Department code is required.")]
+        [MaxLength(20)]
+        public string Code { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Department name is required.")]
+        [MaxLength(150)]
+        public string Name { get; set; } = string.Empty;
+
+        public bool IsActive { get; set; } = true;
+    }
+}

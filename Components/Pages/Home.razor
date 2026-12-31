@@ -1,13 +1,20 @@
-﻿@page "/"
+@page "/"
 
-<PageTitle>Grade Progress Monitoring</PageTitle>
+<PageTitle>STRIDE</PageTitle>
 
 <div class="hero-banner">
     <div class="hero-content">
-        <h1>Grade Progress Monitoring</h1>
+        <span class="stride-window-light" aria-hidden="true">
+            <span class="window-ray-1"></span>
+            <span class="window-ray-2"></span>
+            <span class="window-ray-3"></span>
+            <span class="window-ray-4"></span>
+            <span class="window-ray-5"></span>
+        </span>
+        <h1 class="stride-home-heading" style="color:#fff; text-shadow:0 2px 4px #000;">STRIDE</h1><p style="color:#fff; font-weight:600; font-size:1.15rem; line-height:1.5;">System for Tracking Results, Improvement, and Development in Education</p>
         <p>
-            A role-based grading system for Admins, Scorers, Checkers, and Students.
-            Manage class offerings, encode scores, approve results, and monitor progress.
+            Connecting academic performance, institutional accountability,
+            and continuous professional development.
         </p>
 
         <div class="hero-buttons">
@@ -30,20 +37,130 @@
 
         <div class="col-md-4">
             <div class="feature-card">
-                <h4>Encoding Workflow</h4>
+                <h4>Faculty Performance and IPCR</h4>
                 <p>
-                    Scorers encode scores per item. Checkers lock and approve to finalize results.
+                    Track teaching and administrative accomplishments and support performance reporting.
                 </p>
             </div>
         </div>
 
         <div class="col-md-4">
             <div class="feature-card">
-                <h4>Student Monitoring</h4>
+                <h4>Academic Performance</h4>
                 <p>
-                    Students can claim enrollment and view progress across enrolled class offerings.
+                    Monitor student grades, attendance, and academic progress.
                 </p>
             </div>
         </div>
     </div>
 </div>
+
+<div id="stride-development-cards" class="row g-3 mx-0 my-3">
+    <div class="col-12 col-md-4"><div class="card h-100 p-3"><h4>Professional Development</h4><p>Support individual development plans and relevant training opportunities.</p></div></div>
+    <div class="col-12 col-md-4"><div class="card h-100 p-3"><h4>Academic Support</h4><p>Track consultations, academic standing, and student residency.</p></div></div>
+    <div class="col-12 col-md-4"><div class="card h-100 p-3"><h4>Institutional Reporting</h4><p>Support accomplishment reporting and evidence-based planning.</p></div></div>
+</div>
+<style id="stride-home-contrast">
+    div:has(> .stride-home-heading) {
+        box-sizing: border-box;
+        width: 100%; max-width: none !important;
+        margin: 0 !important;
+        padding: clamp(1.5rem, 5vw, 4rem) !important;
+        border-radius: 0 !important;
+        background: linear-gradient(100deg, rgba(11,30,54,.75) 0%, rgba(11,30,54,.50) 48%, rgba(11,30,54,.20) 100%) !important;
+        text-align: left !important;
+        color: #fff;
+        font-family: 'Segoe UI', Arial, sans-serif;
+    }
+    div:has(> .stride-home-heading)::before {
+        content: 'INTEGRATED EDUCATION MANAGEMENT';
+        display: block; color: #a9e1ed; font-size: .75rem;
+        font-weight: 600; letter-spacing: .12em; margin-bottom: 1rem;
+    }
+    .stride-home-heading {
+        color: #fff !important; text-shadow: 0 1px 3px rgba(0,0,0,.65) !important;
+        font-size: clamp(2.5rem, 5vw, 4rem) !important;
+        font-weight: 700 !important; letter-spacing: .06em;
+        line-height: 1.1; margin: 0 0 .8rem !important;
+        text-align: left !important;
+    }
+    div:has(> .stride-home-heading) p {
+        color: #e2edf7 !important; text-shadow: 0 1px 3px rgba(0,0,0,.65) !important;
+        text-align: left !important; line-height: 1.55 !important;
+        max-width: 46rem; margin: 0 0 1rem !important;
+        font-size: 1rem !important; font-weight: 400 !important;
+    }
+    .stride-home-heading + p {
+        font-size: clamp(1.05rem, 2vw, 1.35rem) !important;
+        font-weight: 500 !important;
+    }
+    .stride-home-heading + p::after {
+        content: ''; display: block; width: 3.5rem; height: 3px;
+        background: #79cddd; margin-top: 1.2rem;
+    }
+    div:has(> .stride-home-heading)::after {
+        content: 'Track performance. Drive improvement. Empower development.';
+        display: block; color: #a9e1ed; font-size: .85rem;
+        line-height: 1.5; margin-top: 1.5rem;
+    }
+
+    /* STRIDE FEATURE HEADING POLISH */
+    .feature-card h4,
+    #stride-development-cards .card h4 {
+        font-weight: 400 !important;
+    }
+
+    /* STRIDE WINDOW LIGHT */
+    .hero-content:has(> .stride-home-heading) {
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+    }
+
+    /* A quiet glow at the upper-right opening. The original photo remains visible. */
+    .stride-window-light {
+        position: absolute;
+        inset: -12px;
+        z-index: -1;
+        pointer-events: none;
+        background: radial-gradient(ellipse at 93% 0%,
+            rgba(255,247,224,.22) 0%,
+            rgba(251,245,229,.08) 20%,
+            transparent 49%);
+        filter: blur(7px);
+    }
+    .stride-window-light > span {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(225deg,
+            rgba(255,249,231,.34) 0%,
+            rgba(255,246,228,.23) 18%,
+            rgba(225,240,255,.10) 43%,
+            rgba(220,238,255,.025) 65%,
+            transparent 82%);
+    }
+
+    /* Three principal shafts, broadening away from the window. */
+    .stride-window-light .window-ray-1 {
+        clip-path: polygon(54% 0, 63% 0, 22% 100%, 5% 100%);
+        opacity: .76;
+    }
+    .stride-window-light .window-ray-3 {
+        clip-path: polygon(72% 0, 84% 0, 50% 100%, 34% 100%);
+        opacity: .95;
+    }
+    .stride-window-light .window-ray-5 {
+        clip-path: polygon(92% 0, 100% 0, 85% 100%, 66% 100%);
+        opacity: .90;
+    }
+
+    /* Two faint, narrower shafts sit in the gaps, not as repeated stripes. */
+    .stride-window-light .window-ray-2 {
+        clip-path: polygon(66% 0, 69.5% 0, 33% 100%, 27% 100%);
+        opacity: .55;
+    }
+    .stride-window-light .window-ray-4 {
+        clip-path: polygon(86.5% 0, 90% 0, 62% 100%, 56% 100%);
+        opacity: .61;
+    }
+</style>

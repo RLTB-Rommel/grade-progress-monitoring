@@ -1,0 +1,28 @@
+@page "/account-recovery"
+@model ForgotModel
+@{
+    Layout = "/Pages/AccountRecovery/_RecoveryLayout.cshtml";
+    ViewData["Title"] = "Forgot password";
+}
+<div class="recovery-card">
+    <a class="back" href="/Account/Login">← Back to login</a>
+    <h1>Forgot password?</h1>
+    <p>Enter the email address registered to your student or teacher account.</p>
+    @if (Model.Submitted)
+    {
+        <div class="notice" role="status">
+            If an eligible account exists, a reset link will be sent to its confirmed email address.
+            Check your inbox and spam folder. Contact the administrator if you cannot access the email.
+        </div>
+    }
+    else
+    {
+        <form method="post" asp-antiforgery="true">
+            <label asp-for="Email">Registered email address</label>
+            <input asp-for="Email" type="email" autocomplete="email" maxlength="254" required />
+            <span asp-validation-for="Email" class="error"></span>
+            <button type="submit">Send reset link</button>
+        </form>
+    }
+    <p class="muted small">The link expires after 30 minutes. Your account, enrollments, grades and existing password remain unchanged until a reset is completed.</p>
+</div>

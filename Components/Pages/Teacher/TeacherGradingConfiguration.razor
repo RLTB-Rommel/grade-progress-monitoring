@@ -1,0 +1,1578 @@
+@page "/teacher/classofferings/{ClassOfferingId:int}/configure"
+@rendermode InteractiveServer
+@implements IDisposable
+
+@using System
+@using System.Collections.Generic
+@using System.Linq
+@using System.Globalization
+@using System.Security.Claims
+@using System.Threading.Tasks
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.Extensions.Logging
+
+@attribute [Authorize(Roles = "Teacher")]
+
+@inject GradingConfigurationWorkflowService WorkflowService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Configure Grading Components | STRIDE</PageTitle>
+
+<h3>Configure Grading Components</h3>
+
+<a href="/teacher/classofferings"
+   class="btn btn-outline-secondary mb-3">
+    Back to My Class Offerings
+</a>
+
+@if (!string.IsNullOrWhiteSpace(error))
+{
+    <div class="alert alert-danger">@error</div>
+}
+
+@if (!string.IsNullOrWhiteSpace(success))
+{
+    <div class="alert alert-success">@success</div>
+    <TeacherClassBackupPrompt ClassId="@ClassOfferingId" />
+}
+
+@if (loading)
+{
+    <p>Loading grading configuration...</p>
+}
+else if (data is null || editContext is null)
+{
+    <div class="alert alert-warning">
+        This grading configuration is unavailable.
+    </div>
+}
+else
+{
+    var offering = data.Offering;
+    var latest = data.LatestRevision;
+
+    <div class="mb-3">
+        <h5 class="mb-1">
+            @offering.SubjectCode — @offering.SubjectTitle
+        </h5>
+        <div>
+            @offering.CourseYearSection · @offering.ClassType
+            · @offering.Term / @offering.SchoolYear
+        </div>
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-lg-4">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted">Configuration being viewed</div>
+                    @if (creatingRevision)
+                    {
+                        <strong>New unsaved revision</strong>
+                    }
+                    else if (latest is null)
+                    {
+                        <strong>Initial configuration (unsaved)</strong>
+                    }
+                    else
+                    {
+                        <strong>Revision @latest.RevisionNumber</strong>
+                        <span class="badge @StatusCss(latest.Status) ms-1">
+                            @StatusText(latest.Status)
+                        </span>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-4">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted">Active grading configuration</div>
+                    @if (data.ActiveRevision is not null)
+                    {
+                        <strong>Revision @data.ActiveRevision.RevisionNumber</strong>
+                        <span class="badge bg-success ms-1">Locked</span>
+                        @if (!CanEdit &&
+                             latest?.Status != GradingConfigurationStatus.Locked)
+                        {
+                            <div class="mt-2">
+                                <a href="@($"/teacher/classofferings/{ClassOfferingId}/assessments")"
+                                   class="btn btn-sm btn-outline-primary">
+                                    Active Assessment Items
+                                </a>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <strong>None activated</strong>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-4">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted">Current independent reviewer</div>
+                    <strong>@ReviewerRole(data.ReviewDestination.RequiredRole)</strong>
+                    @if (data.ReviewDestination.IsAvailable)
+                    {
+                        <div>@data.ReviewDestination.ReviewerName</div>
+                    }
+                    else
+                    {
+                        <div class="text-warning">
+                            No eligible reviewer designated
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+
+    @if (latest?.Status == GradingConfigurationStatus.PendingApproval)
+    {
+        <div class="alert alert-info">
+            This configuration has been submitted and cannot be directly edited.
+            It remains pending until the authorized reviewer acts on it.
+        </div>
+    }
+    else if (latest?.Status == GradingConfigurationStatus.Approved)
+    {
+        <div class="alert alert-success">
+            @if (HasRecordedPresentation(latest))
+            {
+                <span>The configuration has been approved and is awaiting activation.</span>
+            }
+            else
+            {
+                <span>The configuration has been approved and is awaiting presentation to students and activation.</span>
+            }
+        </div>
+    }
+    else if (latest?.Status == GradingConfigurationStatus.Locked && !creatingRevision)
+    {
+        <div class="alert alert-info">
+            This configuration is locked.
+            To change its provisions, create a new revision with a justification.
+        </div>
+    }
+    else if ((latest?.Status == GradingConfigurationStatus.Returned ||
+              latest?.Status == GradingConfigurationStatus.Rejected) && !creatingRevision)
+    {
+        <div class="alert alert-warning">
+            Create a new revision to address the review.
+            The previously submitted configuration will be preserved.
+        </div>
+    }
+
+    @if (latest is not null && !CanEdit)
+    {
+        <div class="mb-3">
+            <button class="btn btn-outline-secondary btn-sm" type="button"
+                    disabled="@(busy || loading)" @onclick="RefreshWorkflowAsync">
+                Refresh Configuration Status
+            </button>
+        </div>
+    }
+
+    @if (latest is not null && !string.IsNullOrWhiteSpace(latest.ReviewRemarks))
+    {
+        <div class="alert alert-secondary">
+            <strong>Review remarks:</strong>
+            <div style="white-space:pre-wrap;">@latest.ReviewRemarks</div>
+        </div>
+    }
+
+    @if (data.ActiveRevision is not null &&
+         (creatingRevision ||
+          latest?.Id != data.ActiveRevision.Id))
+    {
+        <p class="text-muted">
+            The active revision remains unchanged while this proposal is being prepared or reviewed.
+        </p>
+    }
+
+    <!-- PRESENTATION TO STUDENTS AND ACTIVATION -->
+    @if (!creatingRevision && latest is not null &&
+         (latest.Status == GradingConfigurationStatus.Approved ||
+          latest.Status == GradingConfigurationStatus.Locked))
+    {
+        <div class="card mb-3" @key="latest.Id">
+            <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <strong>Presentation to Students and Activation</strong>
+                @if (latest.Status == GradingConfigurationStatus.Locked)
+                {
+                    <span class="badge bg-success">Active / Locked</span>
+                }
+                else if (HasRecordedPresentation(latest))
+                {
+                    <span class="badge bg-primary">Presentation Recorded</span>
+                }
+                else
+                {
+                    <span class="badge bg-warning text-dark">Awaiting Presentation</span>
+                }
+            </div>
+
+            <div class="card-body">
+                <p class="mb-3">
+                    Revision @latest.RevisionNumber · Approved
+                    @FormatPhilippineTime(latest.ReviewedAtUtc)
+                    <span class="text-muted"> (Philippine time)</span>
+                </p>
+
+                @if (!string.IsNullOrWhiteSpace(workflowError))
+                {
+                    <div class="alert alert-danger" role="alert">@workflowError</div>
+                }
+
+                @if (HasRecordedPresentation(latest))
+                {
+                    <div class="alert alert-success">
+                        <strong>Presentation recorded.</strong>
+                        <div>Presented to students: @FormatPhilippineTime(latest.PresentedAtUtc)</div>
+                        <div>Recorded in the system: @FormatPhilippineTime(latest.PresentationRecordedAtUtc)</div>
+                        @if (!string.IsNullOrWhiteSpace(latest.PresentationRemarks))
+                        {
+                            <div class="mt-2">
+                                <strong>Remarks:</strong>
+                                <div style="white-space:pre-wrap;">@latest.PresentationRemarks</div>
+                            </div>
+                        }
+                    </div>
+                }
+                else if (HasAnyPresentationData(latest) ||
+                         latest.Status == GradingConfigurationStatus.Locked)
+                {
+                    <div class="alert alert-danger">
+                        The presentation history is incomplete. Contact the administrator
+                        for an authorized review. Do not enter a replacement presentation.
+                    </div>
+                }
+                else if (latest.Status == GradingConfigurationStatus.Approved)
+                {
+                    <h6>1. Record Presentation to Students</h6>
+                    <p class="text-muted">
+                        Record the date and time when the approved configuration was actually
+                        presented to this class. A scheduled or future presentation is not sufficient.
+                        Once saved, this record cannot be overwritten.
+                    </p>
+                    <fieldset disabled="@busy">
+                        <div class="mb-3" style="max-width:420px;">
+                            <label class="form-label" for="presentation-time">
+                                Actual presentation date and time (UTC+08:00)
+                            </label>
+                            <input id="presentation-time" type="datetime-local"
+                                   class="form-control" step="1"
+                                   value="@presentationLocal"
+                                   @onchange="PresentationTimeChanged" />
+                            <div class="form-text">
+                                Use Philippine time, regardless of the server's time zone.
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="presentation-remarks">
+                                Presentation remarks (optional)
+                            </label>
+                            <textarea id="presentation-remarks" class="form-control"
+                                      rows="3" maxlength="2000"
+                                      @bind="presentationRemarks"
+                                      placeholder="For example, class meeting or method of presentation."></textarea>
+                        </div>
+
+                        <div class="form-check mb-3">
+                            <input id="presentation-confirmed" type="checkbox"
+                                   class="form-check-input"
+                                   @bind="presentationConfirmed" />
+                            <label class="form-check-label" for="presentation-confirmed">
+                                I confirm that I actually presented this approved grading configuration
+                                to the students in this class, including its weights, computation rules
+                                and grade equivalency scale.
+                            </label>
+                        </div>
+
+                        <button type="button" class="btn btn-primary"
+                                disabled="@(!presentationConfirmed ||
+                                    string.IsNullOrWhiteSpace(presentationLocal) || busy)"
+                                @onclick="RecordPresentationAsync">
+                            @(busy ? "Recording..." : "Record Presentation")
+                        </button>
+                    </fieldset>
+                }
+
+                @if (latest.Status == GradingConfigurationStatus.Approved &&
+                     HasRecordedPresentation(latest))
+                {
+                    <hr />
+                    <h6>2. Activate and Lock Grading Configuration</h6>
+                    <p>
+                        Activation uses the exact approved revision. The system will create
+                        or update the approved grading components and preserve revision history.
+                        Changes after locking require a new justified revision and approval.
+                    </p>
+                    <p class="text-muted">
+                        Assessment items remain closed for score encoding until their maximum
+                        scores are confirmed and encoding is opened through the assessment workflow.
+                        Activation is blocked if existing grades require a grade-impact audit.
+                    </p>
+
+                    <fieldset disabled="@busy">
+                        <div class="form-check mb-3">
+                            <input id="activation-confirmed" type="checkbox"
+                                   class="form-check-input"
+                                   @bind="activationConfirmed" />
+                            <label class="form-check-label" for="activation-confirmed">
+                                I confirm that I want to activate and lock this approved revision
+                                for this class offering.
+                            </label>
+                        </div>
+                        <button type="button" class="btn btn-success"
+                                disabled="@(!activationConfirmed || busy)"
+                                @onclick="ActivateConfigurationAsync">
+                            @(busy ? "Activating..." : "Activate and Lock Configuration")
+                        </button>
+                    </fieldset>
+                }
+                else if (latest.Status == GradingConfigurationStatus.Approved)
+                {
+                    <p class="text-muted mt-3 mb-0">
+                        Activation becomes available only after a valid presentation record is saved.
+                    </p>
+                }
+                else if (latest.Status == GradingConfigurationStatus.Locked)
+                {
+                    <div class="mt-3">
+                        <strong>Activated:</strong>
+                        @FormatPhilippineTime(latest.ActivatedAtUtc)
+                        <span class="text-muted">(Philippine time)</span>
+                    </div>
+                    <p class="text-muted">
+                        Grading rules are now locked. Confirm assessment maximum scores
+                        before opening score encoding.
+                    </p>
+                    <a href="@($"/teacher/classofferings/{ClassOfferingId}/assessments")"
+                       class="btn btn-primary">
+                        Configure Assessment Items
+                    </a>
+                }
+            </div>
+        </div>
+    }
+
+    <EditForm EditContext="@editContext"
+              OnSubmit="SaveDraftAsync"
+              FormName="teacher-grading-configuration">
+        <DataAnnotationsValidator />
+        <ValidationSummary />
+
+        @if (validationErrors.Count > 0)
+        {
+            <div class="alert alert-danger">
+                <strong>Please correct the following:</strong>
+                <ul class="mb-0">
+                    @foreach (var validationError in validationErrors)
+                    {
+                        <li>@validationError</li>
+                    }
+                </ul>
+            </div>
+        }
+
+        <fieldset disabled="@(!CanEdit || busy || confirmSubmission)">
+
+            <!-- GRADING COMPONENTS -->
+
+            <div class="card mb-3">
+                <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <strong>Grading Components</strong>
+                    <span class="badge @(TotalWeight == 100m ? "bg-success" : "bg-danger")">
+                        Total: @FormatWeightTotal(TotalWeight)
+                    </span>
+                </div>
+
+                <div class="card-body">
+                    <p class="mb-2">
+                        Enable the components applicable to this class.
+                        Their weights must total 100%.
+                    </p>
+
+                    <p class="text-muted mb-0">
+                        Percentage = (Raw Score / Maximum Score) × Multiplier + Base.
+                        For each enabled component, the multiplier and base must total 100.
+                    </p>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table table-bordered align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Enabled</th>
+                                <th>Component</th>
+                                <th>Weight (%)</th>
+                                <th>Multiplier</th>
+                                <th>Base</th>
+                                <th>Calculation Method</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var rule in configuration.Components)
+                            {
+                                <tr @key="rule.ComponentType">
+                                    <td>
+                                        <InputCheckbox class="form-check-input"
+                                                       @bind-Value="rule.IsEnabled"
+                                                       @bind-Value:after="() => ComponentEnabledChanged(rule)"
+                                                       aria-label="@($"Enable {ComponentName(rule.ComponentType)}")" />
+                                    </td>
+                                    <td>@ComponentName(rule.ComponentType)</td>
+                                    <td style="min-width:110px;">
+                                        <InputNumber class="form-control"
+                                                     @bind-Value="rule.WeightPercent"
+                                                     disabled="@(!rule.IsEnabled)"
+                                                     min="0" max="100" step="0.01"
+                                                     aria-label="@($"{ComponentName(rule.ComponentType)} weight")" />
+                                    </td>
+                                    <td style="min-width:110px;">
+                                        <InputNumber class="form-control"
+                                                     @bind-Value="rule.Multiplier"
+                                                     disabled="@(!rule.IsEnabled)"
+                                                     min="0" max="100" step="0.01"
+                                                     aria-label="@($"{ComponentName(rule.ComponentType)} multiplier")" />
+                                    </td>
+                                    <td style="min-width:100px;">
+                                        <InputNumber class="form-control"
+                                                     @bind-Value="rule.Base"
+                                                     disabled="@(!rule.IsEnabled)"
+                                                     min="0" max="100" step="0.01"
+                                                     aria-label="@($"{ComponentName(rule.ComponentType)} base")" />
+                                    </td>
+                                    <td style="min-width:210px;">
+                                        <InputSelect class="form-select"
+                                                     @bind-Value="rule.CalculationMode"
+                                                     disabled="@(!rule.IsEnabled)"
+                                                     aria-label="@($"{ComponentName(rule.ComponentType)} calculation method")">
+                                            <option value="@GradeCalculationMode.TotalPoints">
+                                                Total points
+                                            </option>
+
+                                            @if (rule.ComponentType == ComponentType.MajorOrPractical)
+                                            {
+                                                <option value="@GradeCalculationMode.WeightedExamPeriods">
+                                                    Weighted exam periods
+                                                </option>
+                                            }
+
+                                            @if (rule.ComponentType == ComponentType.Quizzes)
+                                            {
+                                                <option value="@GradeCalculationMode.QuizReplacement">
+                                                    Consideration quiz replacement
+                                                </option>
+                                            }
+                                        </InputSelect>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="card-footer text-muted small">
+                    Attendance policy monitoring is separate from the grading weight.
+                    Disabling the Attendance grading component does not disable attendance monitoring.
+                </div>
+            </div>
+
+            <!-- EXAMINATION PERIOD WEIGHTS -->
+            @foreach (var examRule in configuration.Components.Where(c =>
+                            c.IsEnabled &&
+                            c.ComponentType == ComponentType.MajorOrPractical &&
+                            c.CalculationMode == GradeCalculationMode.WeightedExamPeriods))
+            {
+                var periodTotal = GetWeightTotal(new[]
+                {
+                    examRule.PrelimWeightPercent,
+                    examRule.MidtermWeightPercent,
+                    examRule.FinalsWeightPercent
+                });
+
+                <div class="card mb-3" @key="examRule">
+                    <div class="card-header">
+                        <strong>@ComponentName(examRule.ComponentType) — Period Weights</strong>
+                    </div>
+                    <div class="card-body">
+                        <div class="row g-3">
+                            <div class="col-md-4">
+                                <label class="form-label">Prelim (%)</label>
+                                <InputNumber class="form-control"
+                                             @bind-Value="examRule.PrelimWeightPercent"
+                                             min="0" max="100" step="0.01" />
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Midterm (%)</label>
+                                <InputNumber class="form-control"
+                                             @bind-Value="examRule.MidtermWeightPercent"
+                                             min="0" max="100" step="0.01" />
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Finals (%)</label>
+                                <InputNumber class="form-control"
+                                             @bind-Value="examRule.FinalsWeightPercent"
+                                             min="0" max="100" step="0.01" />
+                            </div>
+                        </div>
+                        <div class="mt-3">
+                            <strong class="@(periodTotal == 100m ? "text-success" : "text-danger")">
+                                Period weight total: @FormatWeightTotal(periodTotal)
+                            </strong>
+                        </div>
+                    </div>
+                </div>
+            }
+
+            <!-- ASSESSMENT ENTRY METHODS / APPROVED LATE POLICIES -->
+            <div class="card mb-3">
+                <div class="card-header">
+                    <strong>Assessment Rubrics and Late Submission Policies</strong>
+                </div>
+                <div class="card-body">
+                    <p class="text-muted">
+                        Choose direct raw score encoding or a reusable rubric for each enabled
+                        component. Late penalties are optional and use Philippine calendar days,
+                        including weekends and holidays. The first day beyond the last configured
+                        deduction day is forfeited (zero).
+                    </p>
+                    @foreach (var rule in configuration.Components.Where(c =>
+                        c.IsEnabled && c.ComponentType != ComponentType.Attendance))
+                    {
+                        <details class="border rounded p-3 mb-2" @key="rule.ComponentType">
+                            <summary class="fw-semibold">
+                                @ComponentName(rule.ComponentType) —
+                                @(rule.EntryMode == AssessmentEntryMode.Rubric ? "Rubric" : "Direct score")
+                                · @(rule.LateSubmission.IsEnabled ? "Late deductions enabled" : "No late deductions")
+                            </summary>
+
+                            <div class="mt-3">
+                                <label class="form-label">Score entry method</label>
+                                <InputSelect class="form-select"
+                                             @bind-Value="rule.EntryMode"
+                                             @bind-Value:after="() => EntryModeChanged(rule)">
+                                    <option value="@AssessmentEntryMode.Direct">Direct raw score</option>
+                                    <option value="@AssessmentEntryMode.Rubric">Rubric-based scoring</option>
+                                </InputSelect>
+                            </div>
+
+                            @if (rule.EntryMode == AssessmentEntryMode.Rubric)
+                            {
+                                <div class="mt-3">
+                                    <h6>Reusable rubric for this component</h6>
+                                    <div class="table-responsive">
+                                        <table class="table table-sm align-middle">
+                                            <thead>
+                                                <tr>
+                                                    <th>Criterion</th>
+                                                    <th style="width:160px;">Maximum points</th>
+                                                    <th style="width:100px;">Action</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var criterion in rule.RubricCriteria)
+                                                {
+                                                    <tr @key="criterion">
+                                                        <td>
+                                                            <InputText class="form-control"
+                                                                       @bind-Value="criterion.Name" maxlength="150" />
+                                                        </td>
+                                                        <td>
+                                                            <InputNumber class="form-control"
+                                                                         @bind-Value="criterion.MaximumPoints"
+                                                                         min="0.01" step="0.01" />
+                                                        </td>
+                                                        <td>
+                                                            <button type="button" class="btn btn-sm btn-outline-danger"
+                                                                    @onclick="() => RemoveRubricCriterion(rule, criterion)">
+                                                                Remove
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    <button type="button" class="btn btn-sm btn-outline-primary"
+                                            disabled="@(rule.RubricCriteria.Count >= AssessmentScoringRules.MaximumCriteria)"
+                                            @onclick="() => AddRubricCriterion(rule)">
+                                        Add Criterion
+                                    </button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary ms-1"
+                                            @onclick="() => UseExampleRubric(rule)">
+                                        Use Laboratory Example
+                                    </button>
+                                    <div class="mt-2">
+                                        <strong>
+                                            Rubric maximum:
+                                            @RubricTotalText(rule)
+                                        </strong> points
+                                    </div>
+                                    <div class="small text-muted">
+                                        All rubric-based items under this component use this approved rubric
+                                        and its total as their actual maximum.
+                                    </div>
+                                </div>
+                            }
+
+                            <hr />
+                            <label class="form-check-label">
+                                <InputCheckbox class="form-check-input me-1"
+                                               @bind-Value="rule.LateSubmission.IsEnabled" />
+                                Enable late submission deductions
+                            </label>
+
+                            @if (rule.LateSubmission.IsEnabled)
+                            {
+                                <div class="mt-2">
+                                    <div class="small text-muted mb-2">
+                                        Deductions are percentages of the assessment's maximum score,
+                                        not of earned points. Use multiplier 100 and base 0 for this
+                                        component. The approved schedule applies to all its assessment items.
+                                    </div>
+                                    <table class="table table-sm align-middle">
+                                        <thead>
+                                            <tr><th>Calendar day late</th><th>Deduction (%)</th></tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr><td>On time</td><td>0</td></tr>
+                                            @foreach (var day in rule.LateSubmission.Days)
+                                            {
+                                                <tr @key="day">
+                                                    <td>Day @(rule.LateSubmission.Days.IndexOf(day) + 1)</td>
+                                                    <td>
+                                                        <InputNumber class="form-control"
+                                                                     @bind-Value="day.DeductionPercent"
+                                                                     min="0" max="100" step="0.01" />
+                                                    </td>
+                                                </tr>
+                                            }
+                                            <tr class="table-danger">
+                                                <td>Day @(rule.LateSubmission.Days.Count + 1) onwards</td>
+                                                <td>Forfeited — zero</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                    <button type="button" class="btn btn-sm btn-outline-primary"
+                                            disabled="@(rule.LateSubmission.Days.Count >= AssessmentScoringRules.MaximumLateDays)"
+                                            @onclick="() => AddLateDay(rule)">
+                                        Add Deduction Day
+                                    </button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary ms-1"
+                                            disabled="@(rule.LateSubmission.Days.Count <= 1)"
+                                            @onclick="() => RemoveLateDay(rule)">
+                                        Remove Last Day
+                                    </button>
+                                    <p class="small text-muted mt-2 mb-0">
+                                        Set actual deadlines on Configure Assessment Items after activation.
+                                        Document class-wide extensions for suspensions that prevented submission.
+                                    </p>
+                                </div>
+                            }
+                        </details>
+                    }
+                </div>
+            </div>
+
+            <!-- GRADE EQUIVALENCY SCALE -->
+
+            <div class="card mb-3">
+                <div class="card-header">
+                    <strong>Grade Equivalency Scale</strong>
+                </div>
+
+                <div class="card-body">
+                    <p class="text-muted mb-2">
+                        Each minimum percentage applies until the next higher threshold.
+                        Include a 0% threshold, use unique thresholds,
+                        and identify which equivalents are passing grades.
+                    </p>
+
+                    @if (CanEdit)
+                    {
+                        <button class="btn btn-outline-primary btn-sm"
+                                type="button"
+                                @onclick="AddScaleEntry">
+                            Add Grade Scale Row
+                        </button>
+                    }
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table table-bordered align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Minimum Percentage (%)</th>
+                                <th>Grade Equivalent</th>
+                                <th>Passing Grade</th>
+                                @if (CanEdit)
+                                {
+                                    <th>Action</th>
+                                }
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var entry in configuration.GradeScale)
+                            {
+                                <tr @key="entry">
+                                    <td>
+                                        <InputNumber class="form-control"
+                                                     @bind-Value="entry.MinimumPercent"
+                                                     min="0" max="100" step="0.01"
+                                                     aria-label="Minimum percentage" />
+                                    </td>
+                                    <td>
+                                        <InputText class="form-control"
+                                                   @bind-Value="entry.Equivalent"
+                                                   aria-label="Grade equivalent" />
+                                    </td>
+                                    <td>
+                                        <InputCheckbox class="form-check-input"
+                                                       @bind-Value="entry.IsPassing"
+                                                       aria-label="Passing grade" />
+                                    </td>
+                                    @if (CanEdit)
+                                    {
+                                        <td>
+                                            <button type="button"
+                                                    class="btn btn-outline-danger btn-sm"
+                                                    disabled="@(configuration.GradeScale.Count <= 1)"
+                                                    @onclick="() => RemoveScaleEntry(entry)">
+                                                Remove
+                                            </button>
+                                        </td>
+                                    }
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- JUSTIFICATION -->
+            @if (CanEdit)
+            {
+                <div class="card mb-3">
+                    <div class="card-header">
+                        <strong>
+                            Change Justification
+                            @(RequiresJustification ? "(Required)" : "(Optional)")
+                        </strong>
+                    </div>
+                    <div class="card-body">
+                        <InputTextArea class="form-control"
+                                       @bind-Value="changeJustification"
+                                       maxlength="4000"
+                                       rows="3"
+                                       placeholder="Explain the reason for this grading configuration or revision."
+                                       aria-label="Change justification" />
+                    </div>
+                </div>
+            }
+            else if (!string.IsNullOrWhiteSpace(latest?.ChangeJustification))
+            {
+                <div class="card mb-3">
+                    <div class="card-header">
+                        <strong>Submitted Justification</strong>
+                    </div>
+                    <div class="card-body" style="white-space:pre-wrap;">@latest.ChangeJustification</div>
+                </div>
+            }
+
+            @if (CanEdit)
+            {
+                <div class="d-flex gap-2 flex-wrap mb-2">
+                    <button type="submit" class="btn btn-primary">
+                        @(busy ? "Saving..." : "Save Draft")
+                    </button>
+
+                    @if (creatingRevision)
+                    {
+                        <button type="button" class="btn btn-outline-secondary"
+                                @onclick="CancelNewRevisionAsync">
+                            Cancel New Revision
+                        </button>
+                    }
+                </div>
+            }
+        </fieldset>
+    </EditForm>
+
+    @if (CanStartNewRevision)
+    {
+        <button type="button" class="btn btn-primary mb-3"
+                disabled="@busy"
+                @onclick="StartNewRevision">
+            Create New Revision
+        </button>
+    }
+
+    @if (latest?.Status == GradingConfigurationStatus.Draft)
+    {
+        <div class="mb-3">
+            <button type="button"
+                    class="btn btn-success"
+                    disabled="@(!CanSubmit || busy || confirmSubmission)"
+                    @onclick="RequestSubmission">
+                Submit for Approval
+            </button>
+            @if (dirty)
+            {
+                <span class="text-muted ms-2">Save your changes before submitting.</span>
+            }
+        </div>
+    }
+
+    @if (confirmSubmission)
+    {
+        <div class="card border-warning mb-3">
+            <div class="card-body">
+                <h5>Confirm Submission</h5>
+                <p>
+                    Submit the saved configuration for independent approval?
+                    The submitted revision will no longer be directly editable.
+                </p>
+                @if (!data.ReviewDestination.IsAvailable)
+                {
+                    <p class="text-warning">
+                        No eligible reviewer is currently designated.
+                        The request will remain pending.
+                    </p>
+                }
+                <button type="button" class="btn btn-success"
+                        disabled="@busy" @onclick="SubmitDraftAsync">
+                    @(busy ? "Submitting..." : "Confirm Submission")
+                </button>
+                <button type="button" class="btn btn-secondary ms-2"
+                        disabled="@busy" @onclick="CancelSubmission">
+                    Cancel
+                </button>
+            </div>
+        </div>
+    }
+
+    <!-- REVISION HISTORY -->
+
+    <div class="card mt-4">
+        <div class="card-header">
+            <strong>Grading Configuration History</strong>
+        </div>
+        @if (data.Revisions.Count == 0)
+        {
+            <div class="card-body text-muted">No saved revisions yet.</div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-striped align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Revision</th>
+                            <th>Status</th>
+                            <th>Created (UTC)</th>
+                            <th>Submitted (UTC)</th>
+                            <th>Reviewed (UTC)</th>
+                            <th>Presented (UTC)</th>
+                            <th>Activated (UTC)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var revision in data.Revisions)
+                        {
+                            <tr @key="revision.Id">
+                                <td>@revision.RevisionNumber</td>
+                                <td>
+                                    <span class="badge @StatusCss(revision.Status)">
+                                        @StatusText(revision.Status)
+                                    </span>
+                                </td>
+                                <td>@FormatDate(revision.CreatedAtUtc)</td>
+                                <td>@FormatDate(revision.SubmittedAtUtc)</td>
+                                <td>@FormatDate(revision.ReviewedAtUtc)</td>
+                                <td>@FormatDate(revision.PresentedAtUtc)</td>
+                                <td>@FormatDate(revision.ActivatedAtUtc)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public int ClassOfferingId { get; set; }
+
+    private GradingConfigurationWorkflowService.TeacherConfigurationData? data;
+    private GradingConfigurationDefinition configuration = new();
+    private EditContext? editContext;
+
+    private List<string> validationErrors = new();
+    private string changeJustification = "";
+    private string? error;
+    private string? success;
+
+    private bool loading = true;
+    private bool busy;
+    private bool dirty;
+    private bool creatingRevision;
+    private bool confirmSubmission;
+    private string presentationLocal = "";
+    private string presentationRemarks = "";
+    private bool presentationConfirmed;
+    private bool activationConfirmed;
+    private string? workflowError;
+    private int loadVersion;
+    private bool disposed;
+
+    private decimal? TotalWeight => GetWeightTotal(
+        configuration.Components.Where(c => c.IsEnabled)
+            .Select(c => c.WeightPercent));
+
+    private static decimal? GetWeightTotal(IEnumerable<decimal> weights)
+    {
+        var values = weights.ToList();
+        if (values.Any(w => w < 0m || w > 100m))
+            return null;
+
+        return values.Sum();
+    }
+
+    private static string FormatWeightTotal(decimal? total) =>
+        total.HasValue ? $"{total.Value:0.##}%" : "Invalid weight";
+
+    private bool CanEdit =>
+        data is not null &&
+        (data.LatestRevision is null ||
+         data.LatestRevision.Status == GradingConfigurationStatus.Draft ||
+         creatingRevision);
+
+    private bool CanStartNewRevision =>
+        data?.LatestRevision is not null &&
+        !creatingRevision &&
+        (data.LatestRevision.Status == GradingConfigurationStatus.Returned ||
+         data.LatestRevision.Status == GradingConfigurationStatus.Rejected ||
+         data.LatestRevision.Status == GradingConfigurationStatus.Locked ||
+         data.LatestRevision.Status == GradingConfigurationStatus.Superseded);
+
+    private bool RequiresJustification =>
+        creatingRevision || data?.RequiresJustification == true;
+
+    private bool CanSubmit =>
+        data?.LatestRevision?.Status == GradingConfigurationStatus.Draft &&
+        !dirty && !loading && !creatingRevision &&
+        validationErrors.Count == 0;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        error = success = null;
+        await LoadAsync();
+    }
+
+    // LOAD THE LATEST SAVED SNAPSHOT AND APPROVAL STATE
+    private async Task LoadAsync()
+    {
+        var classId = ClassOfferingId;
+        var version = ++loadVersion;
+
+        loading = true;
+        data = null;
+        creatingRevision = false;
+        confirmSubmission = false;
+        ResetPresentationInputs();
+        validationErrors.Clear();
+        DetachEditContext();
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+
+            var loaded = await WorkflowService.GetTeacherConfigurationAsync(
+                actor, classId);
+
+            if (disposed || version != loadVersion || classId != ClassOfferingId)
+                return;
+
+            data = loaded;
+            configuration = loaded.Configuration;
+
+            changeJustification =
+                loaded.LatestRevision?.ChangeJustification ?? "";
+
+            AttachEditContext();
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (version == loadVersion)
+                error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherGradingConfiguration")
+                .LogError(ex, "Unable to load grading configuration for class {ClassId}.", classId);
+
+            if (version == loadVersion)
+                error = "Unable to load the grading configuration. Please try again.";
+        }
+        finally
+        {
+            if (version == loadVersion)
+                loading = false;
+        }
+    }
+
+    private void AttachEditContext()
+    {
+        DetachEditContext();
+
+        editContext = new EditContext(configuration);
+        editContext.OnFieldChanged += HandleFieldChanged;
+
+        dirty = false;
+    }
+
+    private void DetachEditContext()
+    {
+        if (editContext is not null)
+            editContext.OnFieldChanged -= HandleFieldChanged;
+
+        editContext = null;
+    }
+
+    private void HandleFieldChanged(object? sender, FieldChangedEventArgs args)
+    {
+        MarkDirty();
+    }
+
+    private void MarkDirty()
+    {
+        dirty = true;
+        confirmSubmission = false;
+        validationErrors.Clear();
+        error = success = null;
+    }
+
+    private void ComponentEnabledChanged(ComponentGradingRule rule)
+    {
+        if (!rule.IsEnabled)
+        {
+            rule.WeightPercent = 0m;
+            rule.EntryMode = AssessmentEntryMode.Direct;
+            rule.LateSubmission.IsEnabled = false;
+
+            editContext?.NotifyFieldChanged(
+                new FieldIdentifier(rule, nameof(rule.WeightPercent)));
+        }
+
+        MarkDirty();
+    }
+
+    private static string RubricTotalText(ComponentGradingRule rule) =>
+        rule.RubricCriteria.All(c => c.MaximumPoints > 0m &&
+            c.MaximumPoints <= AssessmentScoringRules.MaximumPoints)
+            ? rule.RubricCriteria.Sum(c => c.MaximumPoints).ToString("0.##")
+            : "Invalid";
+
+    private void EntryModeChanged(ComponentGradingRule rule)
+    {
+        if (rule.EntryMode == AssessmentEntryMode.Rubric && rule.RubricCriteria.Count == 0)
+            rule.RubricCriteria = AssessmentScoringRules.CreateDefaultRubric();
+
+        MarkDirty();
+    }
+
+    private bool CanEditScoringSettings => CanEdit && !busy && !confirmSubmission;
+
+    private void UseExampleRubric(ComponentGradingRule rule)
+    {
+        if (!CanEditScoringSettings) return;
+        rule.RubricCriteria = AssessmentScoringRules.CreateDefaultRubric();
+        MarkDirty();
+    }
+
+    private void AddRubricCriterion(ComponentGradingRule rule)
+    {
+        if (!CanEditScoringSettings || rule.RubricCriteria.Count >= AssessmentScoringRules.MaximumCriteria)
+            return;
+        rule.RubricCriteria.Add(new AssessmentRubricCriterion { Name = "", MaximumPoints = 10m });
+        MarkDirty();
+    }
+
+    private void RemoveRubricCriterion(ComponentGradingRule rule, AssessmentRubricCriterion criterion)
+    {
+        if (!CanEditScoringSettings) return;
+        rule.RubricCriteria.Remove(criterion);
+        MarkDirty();
+    }
+
+    private void AddLateDay(ComponentGradingRule rule)
+    {
+        if (!CanEditScoringSettings || rule.LateSubmission.Days.Count >= AssessmentScoringRules.MaximumLateDays)
+            return;
+        var previous = rule.LateSubmission.Days.LastOrDefault()?.DeductionPercent ?? 0m;
+        rule.LateSubmission.Days.Add(new LateDeductionDay { DeductionPercent = previous });
+        MarkDirty();
+    }
+
+    private void RemoveLateDay(ComponentGradingRule rule)
+    {
+        if (!CanEditScoringSettings || rule.LateSubmission.Days.Count <= 1)
+            return;
+        rule.LateSubmission.Days.RemoveAt(rule.LateSubmission.Days.Count - 1);
+        MarkDirty();
+    }
+
+    private void AddScaleEntry()
+    {
+        if (!CanEdit || busy || confirmSubmission)
+            return;
+
+        configuration.GradeScale.Add(new GradeScaleEntry
+        {
+            MinimumPercent = 0m,
+            Equivalent = "",
+            IsPassing = true
+        });
+
+        MarkDirty();
+    }
+
+    private void RemoveScaleEntry(GradeScaleEntry entry)
+    {
+        if (!CanEdit || busy || confirmSubmission ||
+            configuration.GradeScale.Count <= 1)
+            return;
+
+        configuration.GradeScale.Remove(entry);
+        MarkDirty();
+    }
+
+    private void StartNewRevision()
+    {
+        if (!CanStartNewRevision || busy)
+            return;
+
+        creatingRevision = true;
+        changeJustification = "";
+        AttachEditContext();
+        MarkDirty();
+    }
+
+    private async Task CancelNewRevisionAsync()
+    {
+        if (busy || !creatingRevision)
+            return;
+
+        error = success = null;
+        await LoadAsync();
+    }
+
+    // SAVE A VALID CONFIGURATION AS A DRAFT
+    private async Task SaveDraftAsync(EditContext context)
+    {
+        if (!CanEdit || busy || confirmSubmission || data is null ||
+            context != editContext)
+            return;
+
+        error = success = null;
+        validationErrors.Clear();
+
+        if (!context.Validate())
+        {
+            error = "Please correct the invalid form inputs.";
+            return;
+        }
+
+        // Explicitly upgrade a new draft, never a historical approved snapshot.
+        configuration.SchemaVersion = 2;
+        validationErrors = GradingConfigurationRules.Validate(configuration);
+
+        if (RequiresJustification && string.IsNullOrWhiteSpace(changeJustification))
+            validationErrors.Add("A change justification is required.");
+
+        if (validationErrors.Count > 0)
+            return;
+
+        var classId = ClassOfferingId;
+        var expectedId = data.LatestRevision?.Id;
+        var expectedUpdatedAt = data.LatestRevision?.UpdatedAtUtc;
+        var definition = configuration;
+        var justification = changeJustification;
+        var operationVersion = loadVersion;
+
+        busy = true;
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+
+            await WorkflowService.SaveDraftAsync(
+                actor, classId, definition, justification,
+                expectedId, expectedUpdatedAt);
+
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+            {
+                success = "Grading configuration draft saved successfully.";
+                await LoadAsync();
+            }
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+            {
+                data = null;
+                DetachEditContext();
+                error = ex.Message;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+                error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherGradingConfiguration")
+                .LogError(ex, "Unable to save grading configuration for class {ClassId}.", classId);
+
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+                error = "The draft could not be saved. Refresh and try again.";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void RequestSubmission()
+    {
+        if (CanSubmit && !busy)
+        {
+            error = success = null;
+            confirmSubmission = true;
+        }
+    }
+
+    private void CancelSubmission() => confirmSubmission = false;
+
+    // SUBMIT THE SAVED DRAFT, NOT UNSAVED FORM VALUES
+    private async Task SubmitDraftAsync()
+    {
+        var latest = data?.LatestRevision;
+
+        if (!confirmSubmission || !CanSubmit || busy || latest is null)
+            return;
+
+        var classId = ClassOfferingId;
+        var operationVersion = loadVersion;
+        busy = true;
+        error = success = null;
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+
+            var result = await WorkflowService.SubmitDraftAsync(
+                actor, classId, latest.Id, latest.UpdatedAtUtc);
+
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+            {
+                success = result.ReviewDestination.IsAvailable
+                    ? "Grading configuration submitted for approval."
+                    : "Configuration submitted. It remains pending until an eligible reviewer is designated.";
+
+                await LoadAsync();
+            }
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+            {
+                data = null;
+                DetachEditContext();
+                error = ex.Message;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+                error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherGradingConfiguration")
+                .LogError(ex, "Unable to submit grading configuration for class {ClassId}.", classId);
+
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+                error = "The configuration could not be submitted. Refresh and try again.";
+        }
+        finally
+        {
+            if (!disposed && operationVersion == loadVersion && classId == ClassOfferingId)
+                confirmSubmission = false;
+
+            busy = false;
+        }
+    }
+
+    // PRESENTATION AND ACTIVATION OF THE EXACT APPROVED REVISION
+
+    private static readonly TimeSpan PhilippineOffset = TimeSpan.FromHours(8);
+
+    private static bool HasRecordedPresentation(GradingConfigurationRevision revision) =>
+        !string.IsNullOrWhiteSpace(revision.PresentedByUserId) &&
+        revision.PresentedAtUtc.HasValue &&
+        revision.PresentationRecordedAtUtc.HasValue;
+
+    private static bool HasAnyPresentationData(GradingConfigurationRevision revision) =>
+        revision.PresentedByUserId is not null ||
+        revision.PresentedAtUtc.HasValue ||
+        revision.PresentationRecordedAtUtc.HasValue ||
+        revision.PresentationRemarks is not null;
+
+    private static string FormatPhilippineTime(DateTime? utc) =>
+        utc.HasValue
+            ? new DateTimeOffset(DateTime.SpecifyKind(utc.Value, DateTimeKind.Utc))
+                .ToOffset(PhilippineOffset)
+                .ToString("yyyy-MM-dd hh:mm:ss tt", CultureInfo.InvariantCulture)
+            : "—";
+
+    private void ResetPresentationInputs()
+    {
+        presentationLocal = "";
+        presentationRemarks = "";
+        presentationConfirmed = false;
+        activationConfirmed = false;
+        workflowError = null;
+    }
+
+    private void PresentationTimeChanged(ChangeEventArgs args)
+    {
+        presentationLocal = args.Value?.ToString() ?? "";
+        workflowError = null;
+    }
+
+    private async Task RefreshWorkflowAsync()
+    {
+        if (busy || loading || disposed || CanEdit)
+            return;
+
+        error = success = null;
+        await LoadAsync();
+    }
+
+    private async Task RecordPresentationAsync()
+    {
+        var latest = data?.LatestRevision;
+        if (disposed || busy || loading || creatingRevision ||
+            latest is null || latest.Status != GradingConfigurationStatus.Approved ||
+            HasAnyPresentationData(latest))
+            return;
+
+        workflowError = null;
+
+        if (!presentationConfirmed)
+        {
+            workflowError = "Confirm that students were actually presented the approved configuration.";
+            return;
+        }
+
+        string[] localFormats = { "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF" };
+
+        if (!DateTime.TryParseExact(presentationLocal, localFormats,
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
+        {
+            workflowError = "Enter a valid actual presentation date and time in Philippine time.";
+            return;
+        }
+
+        // Evaluate against the same UTC approval timestamp used by the service.
+        // An unspecified local value is intentional: it is UTC+08:00, not the
+        // browser/server time zone. The service repeats the validation.
+        if (!latest.ReviewedAtUtc.HasValue)
+        {
+            workflowError = "No valid approval timestamp was found. Refresh and contact the administrator if this persists.";
+            return;
+        }
+
+        var approvalLocal = new DateTimeOffset(
+            DateTime.SpecifyKind(latest.ReviewedAtUtc.Value, DateTimeKind.Utc))
+            .ToOffset(PhilippineOffset).DateTime;
+
+        if (local < approvalLocal || local > DateTimeOffset.UtcNow.ToOffset(PhilippineOffset).DateTime)
+        {
+            workflowError = "Presentation must be after approval and cannot be in the future.";
+            return;
+        }
+
+        var remarks = presentationRemarks.Trim();
+        if (remarks.Length > 2000)
+        {
+            workflowError = "Presentation remarks cannot exceed 2000 characters.";
+            return;
+        }
+
+        var presentedAt = new DateTimeOffset(
+            DateTime.SpecifyKind(local, DateTimeKind.Unspecified), PhilippineOffset);
+        var confirmed = presentationConfirmed;
+
+        await RunApprovedActionAsync(
+            (actor, classId, revision) => WorkflowService.RecordPresentationAsync(
+                actor, classId, revision.Id, revision.UpdatedAtUtc,
+                presentedAt, remarks, confirmed),
+            "Presentation recorded successfully. You can now activate the approved configuration.",
+            "record presentation");
+    }
+
+    private async Task ActivateConfigurationAsync()
+    {
+        var latest = data?.LatestRevision;
+        if (disposed || busy || loading || creatingRevision ||
+            latest is null || latest.Status != GradingConfigurationStatus.Approved ||
+            !HasRecordedPresentation(latest))
+            return;
+
+        workflowError = null;
+        if (!activationConfirmed)
+        {
+            workflowError = "Confirm activation and locking before proceeding.";
+            return;
+        }
+
+        var confirmed = activationConfirmed;
+
+        await RunApprovedActionAsync(
+            (actor, classId, revision) => WorkflowService.ActivateApprovedAsync(
+                actor, classId, revision.Id, revision.UpdatedAtUtc, confirmed),
+            "The approved grading configuration is now active and locked. " +
+            "Assessment items remain closed for score encoding until properly configured.",
+            "activate configuration");
+    }
+
+    private async Task RunApprovedActionAsync(
+        Func<ClaimsPrincipal, int, GradingConfigurationRevision, Task<int>> operation,
+        string successMessage,
+        string operationName)
+    {
+        var latest = data?.LatestRevision;
+
+        if (disposed || busy || loading || creatingRevision ||
+            latest is null || latest.Status != GradingConfigurationStatus.Approved)
+            return;
+
+        var classId = ClassOfferingId;
+        var operationVersion = loadVersion;
+        busy = true;
+        error = success = workflowError = null;
+
+        bool IsCurrent() =>
+            !disposed && operationVersion == loadVersion && classId == ClassOfferingId;
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            if (!IsCurrent())
+                return;
+
+            await operation(actor, classId, latest);
+
+            if (IsCurrent())
+            {
+                success = successMessage;
+                await LoadAsync();
+            }
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (IsCurrent())
+            {
+                data = null;
+                DetachEditContext();
+                ResetPresentationInputs();
+                error = ex.Message;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (IsCurrent())
+            {
+                workflowError = ex.Message;
+                // A failed activation requires the teacher to reconfirm.
+                activationConfirmed = false;
+                presentationConfirmed = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherGradingConfiguration")
+                .LogError(ex, "Unable to {Operation} for class {ClassId}.", operationName, classId);
+
+            if (IsCurrent())
+            {
+                workflowError = "The operation could not be confirmed. Refresh the status before trying again.";
+                activationConfirmed = false;
+                presentationConfirmed = false;
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private string ComponentName(ComponentType type)
+    {
+        return data is null
+            ? type.ToString()
+            : GradingTemplateService.GetComponentDisplayName(type, data.Offering.ClassType);
+    }
+
+    private static string ReviewerRole(string role) => role switch
+    {
+        "DepartmentHead" => "Department Head",
+        "CollegeSecretary" => "College Secretary",
+        _ => role
+    };
+
+    private static string StatusText(GradingConfigurationStatus status) => status switch
+    {
+        GradingConfigurationStatus.PendingApproval => "Pending Approval",
+        _ => status.ToString()
+    };
+
+    private static string StatusCss(GradingConfigurationStatus status) => status switch
+    {
+        GradingConfigurationStatus.PendingApproval => "bg-warning text-dark",
+        GradingConfigurationStatus.Returned => "bg-warning text-dark",
+        GradingConfigurationStatus.Rejected => "bg-danger",
+        GradingConfigurationStatus.Approved => "bg-success",
+        GradingConfigurationStatus.Locked => "bg-success",
+        _ => "bg-secondary"
+    };
+
+    private static string FormatDate(DateTime? value) =>
+        value.HasValue ? value.Value.ToString("yyyy-MM-dd HH:mm") : "—";
+
+    public void Dispose()
+    {
+        disposed = true;
+        ++loadVersion;
+        DetachEditContext();
+    }
+}

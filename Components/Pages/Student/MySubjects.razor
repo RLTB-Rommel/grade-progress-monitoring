@@ -1,4 +1,4 @@
-﻿@page "/student/subjects"
+@page "/student/subjects"
 @rendermode InteractiveServer
 
 @using System.Security.Claims
@@ -34,7 +34,7 @@ else
                 <th style="width:140px;">Type</th>
                 <th style="width:170px;">Term / SY</th>
                 <th style="width:180px;">Section</th>
-                <th style="width:140px;"></th>
+                <th style="width:240px;">Actions</th>
             </tr>
         </thead>
         <tbody>
@@ -47,11 +47,15 @@ else
                     <td>@r.Term / @r.SchoolYear</td>
                     <td>@r.Section</td>
                     <td>
-                        <button class="btn btn-sm btn-primary"
-                                type="button"
-                                @onclick="@(() => ViewGrades(r.ClassOfferingId))">
-                            View Grades
-                        </button>
+                        <div class="d-flex flex-wrap gap-2">
+                            <button class="btn btn-sm btn-primary"
+                                    type="button"
+                                    @onclick="@(() => ViewGrades(r.ClassOfferingId))">
+                                View Grades
+                            </button>
+                            <a class="btn btn-sm btn-outline-primary"
+                               href="@($"/student/classoffering/{r.ClassOfferingId}/instructor")">Meet Your Instructor</a>
+                        </div>
                     </td>
                 </tr>
             }

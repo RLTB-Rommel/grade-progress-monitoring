@@ -1,0 +1,48 @@
+@page "/admin/password-recovery"
+@model AdminModel
+@{
+    Layout = "/Pages/AccountRecovery/_RecoveryLayout.cshtml";
+    ViewData["Title"] = "Password recovery";
+}
+<div class="admin-heading">
+    <div>
+        <a class="back" href="/">← Back to main application</a>
+        <h1>Password recovery</h1>
+        <p>Latest 100 eligible student and teacher requests. All times are Philippine time.</p>
+    </div>
+    <a class="button secondary" href="/admin/password-recovery">Refresh records</a>
+</div>
+<div class="summary">
+    <div><span>Recent requests</span><strong>@Model.Rows.Count</strong></div>
+    <div><span>Completed</span><strong>@Model.Rows.Count(r => r.Status == "Completed")</strong></div>
+    <div><span>Needs attention</span><strong>@Model.Rows.Count(r => r.Status is "Needs verification" or "Email failed" or "Email not configured")</strong></div>
+</div>
+<div class="notice muted">
+    Email accepted means the provider accepted the message, not that it reached the inbox.
+    If a user cannot access their registered email or it is unconfirmed, verify identity independently before arranging account assistance. No password or reset token is displayed here.
+</div>
+<div class="table-shell">
+    <table>
+        <thead>
+            <tr><th>Registered account (current email)</th><th>Requested</th><th>Status</th><th>Expires</th><th>Completed</th><th>Admin notification</th><th>Reference</th></tr>
+        </thead>
+        <tbody>
+        @if (Model.Rows.Count == 0)
+        {
+            <tr><td colspan="7">No password recovery requests yet.</td></tr>
+        }
+        @foreach (var row in Model.Rows)
+        {
+            <tr>
+                <td>@row.Email</td>
+                <td>@AdminModel.PhilippineTime(row.RequestedAt)</td>
+                <td><span class="badge @AdminModel.Badge(row.Status)">@row.Status</span></td>
+                <td>@AdminModel.PhilippineTime(row.ExpiresAt)</td>
+                <td>@AdminModel.PhilippineTime(row.CompletedAt)</td>
+                <td>@row.AdminNotice</td>
+                <td class="reference">@row.Id</td>
+            </tr>
+        }
+        </tbody>
+    </table>
+</div>

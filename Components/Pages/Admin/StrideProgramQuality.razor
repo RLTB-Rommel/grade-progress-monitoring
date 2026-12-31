@@ -1,0 +1,493 @@
+@page "/quality/program-package"
+@rendermode InteractiveServer
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.JSInterop
+@attribute [Authorize(Roles = "Admin,DepartmentHead")]
+
+<PageTitle>Academic Program Management | STRIDE</PageTitle>
+<div class="quality-shell">
+    <header class="quality-hero">
+        <div>
+            <div class="quality-kicker">STRIDE · Academic Management</div>
+            <h1>Living Program Package</h1>
+            <p>Curriculum, outcomes, evidence and continuous quality improvement in one workspace.</p>
+        </div>
+    </header>
+    @if (!string.IsNullOrEmpty(message))
+    {
+        <div role="status" class="alert @(error ? "alert-danger" : "alert-info") mt-3">@message</div>
+    }
+    <section class="quality-panel mt-3">
+        <label class="form-label" for="quality-curriculum">Academic program and curriculum version</label>
+        <div class="d-flex flex-wrap gap-2">
+            <select id="quality-curriculum" class="form-select quality-select" @bind="chosen" disabled="@busy">
+                <option value="0">Select a curriculum</option>
+                @foreach (var c in curricula)
+                {
+                    <option value="@c.Id">@c.Program — @c.Curriculum (@c.Department)</option>
+                }
+            </select>
+            <button type="button" class="btn btn-primary" disabled="@(busy || chosen==0)" @onclick="OpenAsync">Open workspace</button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@busy" @onclick="LoadListAsync">Refresh list</button>
+        </div>
+        <small class="text-muted">Opening a workspace reloads saved data and discards unsaved edits. Use the existing Academic Programs page to create curriculum versions.</small>
+        @if(curricula.Count==0 && !busy)
+        {
+            <p class="mt-2 mb-0">No active curriculum is available to your account.</p>
+        }
+    </section>
+    @if(departmentSetup.Count>0)
+    {
+        <section class="quality-panel">
+            <div class="quality-section-head"><h2>Department academic quality overview</h2><small class="text-muted">Saved records only</small></div>
+            <div class="d-flex flex-wrap gap-2">
+                <select aria-label="Department" class="form-select quality-select" value="@dashboardDepartmentId" @onchange="ChangeDashboardDepartment" disabled="@busy">
+                    <option value="0">Select department</option>
+                    @foreach(var department in departmentSetup.GroupBy(c=>c.DepartmentId).Select(g=>g.First()).OrderBy(x=>x.College).ThenBy(x=>x.Department))
+                    {
+                        <option value="@department.DepartmentId">@department.College — @department.Department</option>
+                    }
+                </select>
+                <button type="button" class="btn btn-outline-primary" disabled="@(busy || dashboardDepartmentId==0)" @onclick="LoadDashboardAsync">Refresh department overview</button>
+            </div>
+            @if(dashboardDepartmentId!=0)
+            {
+                @if(!IsElectricalDepartment)
+                {
+                    <label class="form-check-label mt-3"><input type="checkbox" class="form-check-input me-2" @bind="showPilot" /> Show the EET four-program pilot roster for this selected department</label>
+                }
+                @if(IsElectricalDepartment||showPilot)
+                {
+                    <div class="quality-panel mt-3 mb-2">
+                        <h2>Electrical Engineering Technology Department — pilot roster</h2>
+                        <p class="small text-muted">Four identified programs. Registration and curriculum status are read from this selected department; reference availability does not imply an approved package.</p>
+                        <div class="table-responsive"><table class="table table-sm align-middle">
+                            <thead><tr><th>Program</th><th>Reference</th><th>Workspace readiness</th></tr></thead><tbody>
+                            @foreach(var pilot in pilotPrograms)
+                            {
+                                <tr @key="pilot.Code"><td><strong>@pilot.Code</strong><div>@pilot.Name</div></td><td>@pilot.Reference</td><td>@PilotStatus(pilot)</td></tr>
+                            }
+                            </tbody>
+                        </table></div>
+                        <p class="small mb-0 text-muted">Register missing program names and official curriculum versions in the existing Academic Programs management page, then refresh. No program, curriculum or academic content has been created by displaying this roster.</p>
+                    </div>
+                }
+                <details class="mt-3">
+                    <summary>Registered programs and curriculum availability</summary>
+                    @if(!CurrentDepartmentPrograms.Any()){<p class="text-muted mt-2">No academic program master records are registered in this department.</p>}
+                    else
+                    {
+                        <div class="table-responsive mt-2"><table class="table table-sm"><thead><tr><th>Code</th><th>Program name</th><th>Setup status</th></tr></thead><tbody>
+                        @foreach(var p in CurrentDepartmentPrograms){<tr @key="p.ProgramId"><td>@p.Code</td><td>@p.Name</td><td>@ProgramSetupStatus(p)</td></tr>}
+                        </tbody></table></div>
+                    }
+                </details>
+                @if(dashboardLoaded && dashboard.Count==0){<p class="text-muted mt-3">No active curriculum workspace is available for this department. Create the verified curriculum version through Academic Programs.</p>}
+            }
+            @if(dashboard.Count>0)
+            {
+                <p class="small mt-3 mb-1 text-muted">@dashboard.Count active curriculum workspace(s). This is a documentation and evidence checklist, not an accreditation or attainment rating. Unassessed quantities and empty score records remain unknown.</p>
+                <div class="table-responsive"><table class="table table-sm align-middle">
+                    <thead><tr><th scope="col">Export</th><th>Program / curriculum</th><th>Package</th><th>Catalog links</th><th>Incomplete courses</th><th>Open checklist issues</th><th>Recorded resource shortages</th><th>Complete CQI baseline records</th><th></th></tr></thead>
+                    <tbody>
+                    @foreach(var row in dashboard)
+                    {
+                        <tr @key="row.Curriculum.Id">
+                            <td><input type="checkbox" class="form-check-input" aria-label="@($"Select {row.Curriculum.ProgramCode} {row.Curriculum.Curriculum}")" checked="@batchIds.Contains(row.Curriculum.Id)" disabled="@(busy || row.Revision==0)" @onchange="e=>ToggleBatch(row.Curriculum.Id,e.Value is bool b && b)" /></td>
+                            <td><strong>@row.Curriculum.ProgramCode</strong><div>@row.Curriculum.Program</div><small>@row.Curriculum.Curriculum</small></td>
+                            <td>@(row.Revision==0?"Not started":$"Saved revision {row.Revision}")<div class="small">@(row.Reference.Length>0?row.Reference+" reference available":"Custom / catalog workspace")</div><div class="small">@(row.BaselineRevision>0?$"Reviewed baseline {row.BaselineRevision}":"No reviewed baseline")</div></td>
+                            <td>@row.LinkedCourses / @row.CatalogCount</td><td>@row.IncompleteCourses / @row.DraftCourses</td><td>@row.ReadinessIssues</td><td>@row.ResourceShortages</td><td>@row.CompleteEvidence / @row.CqiRecords</td>
+                            <td><button type="button" class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="()=>OpenDashboardCourseAsync(row.Curriculum.Id)">Open</button></td>
+                        </tr>
+                    }
+                    </tbody>
+                </table></div>
+                <div class="border-top pt-3 mt-3">
+                    <h2>Department batch export</h2>
+                    <p class="small text-muted">Download the selected saved program packages as separate editable Word files in one ZIP. Missing reviewed baselines are skipped and listed in the manifest.</p>
+                    <div class="d-flex gap-2 flex-wrap align-items-center">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="SelectAllBatch">Select all saved</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="()=>batchIds.Clear()">Clear selection</button>
+                        <label class="form-check-label"><input type="checkbox" class="form-check-input me-2" disabled="@busy" @bind="batchReviewedOnly" />Reviewed baselines only</label>
+                        <button type="button" class="btn btn-primary" disabled="@(busy || BatchEligibleCount==0)" @onclick="DownloadBatchAsync">Download @BatchEligibleCount Word package(s) ZIP</button>
+                    </div>
+                </div>
+            }
+        </section>
+    }
+    @if (state is not null && draft is not null && current is not null)
+    {
+        var p = draft;
+        var gaps = QualityRules.Readiness(p, catalog);
+        var impact = QualityRules.Impact(p,state.Baseline ?? (state.Revision>0?state.Draft:null));
+        <div class="quality-sticky">
+            <div>
+                <strong>@current.Program</strong>
+                <div class="small text-muted">@current.Curriculum · Saved revision @state.Revision · Reviewed baseline @(state.BaselineRevision==0?"None":state.BaselineRevision.ToString())</div>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-primary" disabled="@busy" @onclick="SaveDraftAsync">Save draft</button>
+                <button type="button" class="btn btn-outline-primary" disabled="@(busy || state.Revision==0)" @onclick="DownloadLatestAsync">Export saved Word</button>
+            </div>
+        </div>
+        <details class="quality-panel mt-3" open>
+            <summary><strong>Document Center</strong></summary>
+            <p class="small text-muted mt-2">Generate editable Word reports from saved program data. Unsaved changes are not included.</p>
+            <fieldset disabled="@busy">
+                <div class="row g-3 align-items-end">
+                    <div class="col-md-5">
+                        <label for="quality-report-kind" class="form-label">Report</label>
+                        <select id="quality-report-kind" class="form-select" @bind="reportKind" @bind:after="ResetReportCourse">
+                            @foreach(var kind in Enum.GetValues<QualityReportKind>().Where(k=>k!=QualityReportKind.SourceSpecifications || (ReportSnapshot?.ReferenceSpecifications.Count??0)>0))
+                            {
+                                <option value="@kind">@StrideQualityWord.Label(kind)</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-check-label"><input type="checkbox" class="form-check-input me-2" @bind="reportReviewedOnly" @bind:after="ResetReportCourse" />Reviewed baseline only</label>
+                        <div class="small text-muted">@(ReportRevision>0?$"Saved revision {ReportRevision}":"No eligible saved revision")</div>
+                    </div>
+                    @if(IndividualCourseReport && ReportSnapshot is not null)
+                    {
+                        <div class="col-md-5">
+                            <label for="quality-report-course" class="form-label">Course</label>
+                            <select id="quality-report-course" class="form-select" @bind="reportCourseKey">
+                                <option value="">All courses</option>
+                                @foreach(var course in ReportSnapshot.Courses)
+                                {
+                                    <option value="@course.Key">@course.Code — @course.Title</option>
+                                }
+                            </select>
+                        </div>
+                    }
+                    <div class="col-md-3">
+                        <button type="button" class="btn btn-primary" disabled="@(busy || ReportRevision==0)" @onclick="DownloadReportAsync">Generate Word</button>
+                    </div>
+                </div>
+            </fieldset>
+        </details>
+        <nav class="quality-tabs" aria-label="Program package sections">
+            @foreach(var item in tabs)
+            {
+                <button type="button" class="@(tab==item?"active":"")" aria-pressed="@(tab==item?"true":"false")" @onclick="()=>tab=item">@item</button>
+            }
+        </nav>
+        <fieldset disabled="@busy">
+        @switch(tab)
+        {
+            case "Overview":
+                <div class="quality-metrics">
+                    <div><span>Courses</span><strong>@p.Courses.Count</strong></div>
+                    <div><span>Program outcomes</span><strong>@p.Outcomes.Count</strong></div>
+                    <div><span>Readiness issues</span><strong>@gaps.Count</strong></div>
+                    <div><span>Resource shortages</span><strong>@p.Resources.Count(r=>r.Gap>0)</strong></div>
+                </div>
+                <div class="quality-panel">
+                    <h2>Start from your source</h2>
+                    @if(CurrentReference.Length>0)
+                    {
+                        <p>A program-specific @CurrentReference reference is available. Import it only into this empty workspace and verify the source. No existing catalog, grade, or faculty records are modified.</p>
+                        <label class="form-check-label mb-2"><input type="checkbox" class="form-check-input me-2" @bind="confirmImport" /> I have selected the correct curriculum and will validate the imported data.</label>
+                        <div><button type="button" class="btn btn-outline-primary" disabled="@(!CanImport || !confirmImport)" @onclick="ImportReference">Load @CurrentReference reference</button></div>
+                    }
+                    else
+                    {
+                        <p>No program-specific reference package is available for this curriculum. Use the registered subject catalog to start the draft, then enter approved outcomes, specifications and resources separately. BET-EET and BET-ICET academic content is not copied into this program.</p>
+                    }
+                    <div class="mt-2"><button type="button" class="btn btn-outline-secondary" @onclick='()=>tab="Courses & syllabi"'>Go to curriculum &amp; catalog</button></div>
+                </div>
+                <div class="quality-panel">
+                    <h2>Readiness checklist</h2>
+                    <p>Input completeness only; not a compliance finding. Missing quantities and incomplete scores remain unknown.</p>
+                    @if(gaps.Count==0){<p class="text-success">No current checklist issues. Verify academic approvals and supporting evidence.</p>}
+                    else {<ul class="quality-list">@foreach(var g in gaps){<li>@g</li>}</ul>}
+                </div>
+                <div class="quality-panel">
+                    <h2>Curriculum change impact</h2>
+                    @if(state.Revision==0){<p class="text-muted">Save a draft to establish a comparison point.</p>}
+                    else if(impact.Count==0){<p>No course, outcome, indicator or resource changes detected against the @(state.Baseline is null?"last saved draft":"latest reviewed baseline").</p>}
+                    else{<ul>@foreach(var change in impact){<li>@change</li>}</ul>}
+                    <p class="small text-muted">Comparisons use the latest reviewed baseline, or the last saved draft if no reviewed baseline exists. These are review prompts within the same curriculum version, not automatic prerequisite or regulatory determinations.</p>
+                </div>
+                <div class="quality-panel">
+                    <h2>Review and revision history</h2>
+                    <label class="form-label">Academic review reference (meeting, resolution or verified document)</label>
+                    <input class="form-control" @bind="p.ReviewReference" />
+                    <label class="form-label mt-3">Revision note</label>
+                    <input class="form-control" @bind="note" maxlength="300" />
+                    @if(isAdmin)
+                    {
+                        <label class="form-check-label mt-3 mb-2"><input type="checkbox" class="form-check-input me-2" @bind="confirmReview" /> I have reviewed the information, outstanding issues and academic review reference. This baseline records the current state, not regulatory compliance.</label>
+                        <p class="small text-muted">Outstanding checklist issues will be retained in the baseline and its Word export.</p>
+                        <div><button type="button" class="btn btn-outline-primary" disabled="@(!confirmReview || string.IsNullOrWhiteSpace(note) || QualityRules.Blank(p.ReviewReference))" @onclick="SaveReviewedAsync">Record reviewed baseline</button></div>
+                    }
+                    <div class="table-responsive mt-3">
+                        <table class="table table-sm align-middle"><thead><tr><th>Revision</th><th>Saved (UTC)</th><th>Note</th><th></th></tr></thead><tbody>
+                        @foreach(var h in state.History)
+                        {
+                            <tr><td>@h.Revision</td><td>@h.SavedUtc</td><td>@h.Note</td><td><button type="button" class="btn btn-sm btn-outline-secondary" @onclick="()=>DownloadAsync(h.Revision)">Word</button></td></tr>
+                        }
+                        </tbody></table>
+                    </div>
+                </div>
+                break;
+            case "Program profile":
+                <div class="quality-panel">
+                    <h2>Program profile and frameworks</h2>
+                    <p class="text-muted">Encode or review approved institutional information. Do not invent missing details.</p>
+                    <label class="form-label mt-2" for="quality-Source">Source / document version</label>
+                    <textarea id="quality-Source" class="form-control" rows="2" @bind="p.Source"></textarea>
+                    <label class="form-label mt-2" for="quality-FieldOfStudy">Nature of the field of study</label>
+                    <textarea id="quality-FieldOfStudy" class="form-control" rows="4" @bind="p.FieldOfStudy"></textarea>
+                    <label class="form-label mt-2" for="quality-Description">Curriculum description</label>
+                    <textarea id="quality-Description" class="form-control" rows="4" @bind="p.Description"></textarea>
+                    <label class="form-label mt-2" for="quality-Objectives">Program Educational Objectives (PEOs)</label>
+                    <textarea id="quality-Objectives" class="form-control" rows="5" @bind="p.Objectives"></textarea>
+                    <label class="form-label mt-2" for="quality-InstitutionalOutcomes">Institutional outcomes</label>
+                    <textarea id="quality-InstitutionalOutcomes" class="form-control" rows="5" @bind="p.InstitutionalOutcomes"></textarea>
+                    <label class="form-label mt-2" for="quality-Careers">Professional careers / occupations</label>
+                    <textarea id="quality-Careers" class="form-control" rows="3" @bind="p.Careers"></textarea>
+                    <label class="form-label mt-2" for="quality-AlliedPrograms">Allied programs</label>
+                    <textarea id="quality-AlliedPrograms" class="form-control" rows="3" @bind="p.AlliedPrograms"></textarea>
+                    <label class="form-label mt-2" for="quality-AssessmentFramework">Program assessment and evaluation framework</label>
+                    <textarea id="quality-AssessmentFramework" class="form-control" rows="6" @bind="p.AssessmentFramework"></textarea>
+                    <label class="form-label mt-2" for="quality-CqiFramework">Continuous quality improvement framework</label>
+                    <textarea id="quality-CqiFramework" class="form-control" rows="5" @bind="p.CqiFramework"></textarea>
+                    <label class="form-label mt-2" for="quality-Obtl">Outcomes-Based Teaching and Learning</label>
+                    <textarea id="quality-Obtl" class="form-control" rows="5" @bind="p.Obtl"></textarea>
+                    <label class="form-label mt-2" for="quality-CompetencyStandards">Competency standards</label>
+                    <textarea id="quality-CompetencyStandards" class="form-control" rows="5" @bind="p.CompetencyStandards"></textarea>
+                    <label class="form-label mt-2" for="quality-SupportingDocuments">Supporting documents / COPC / remaining annexes (references only)</label>
+                    <textarea id="quality-SupportingDocuments" class="form-control" rows="4" @bind="p.SupportingDocuments"></textarea>
+                </div>
+                break;
+            case "Outcomes":
+                <div class="quality-panel">
+                    <div class="quality-section-head"><h2>Program outcomes</h2><button type="button" class="btn btn-outline-primary btn-sm" @onclick="AddOutcome">Add outcome</button></div>
+                    <p>Outcome codes identify links in the curriculum map. To rename a mapped code, first remove its mappings.</p>
+                    @foreach(var o in p.Outcomes)
+                    {
+                        <div class="quality-row" @key="o">
+                            <div><label class="form-label">Code</label><input class="form-control" @bind="o.Code" maxlength="30" disabled="@(p.Courses.Any(c=>c.Mapping.ContainsKey(o.Code)))" /></div>
+                            <div class="flex-grow-1"><label class="form-label">Program outcome</label><textarea class="form-control" rows="2" @bind="o.Text"></textarea></div>
+                            <button type="button" class="btn btn-sm btn-outline-danger align-self-end" disabled="@(p.Courses.Any(c=>c.Mapping.ContainsKey(o.Code)))" @onclick="()=>p.Outcomes.Remove(o)">Remove</button>
+                        </div>
+                    }
+                </div>
+                <div class="quality-panel">
+                    <div class="quality-section-head"><h2>Performance indicators and targets</h2><button type="button" class="btn btn-outline-primary btn-sm" @onclick="()=>p.Indicators.Add(new QualityIndicator())">Add indicator</button></div>
+                    <div class="table-responsive"><table class="table quality-editor"><thead><tr><th>Code</th><th>Criterion</th><th>Key courses</th><th>Method</th><th>Approved standard</th><th></th></tr></thead><tbody>
+                    @foreach(var i in p.Indicators)
+                    {
+                        <tr @key="i"><td><input aria-label="Indicator code" class="form-control quality-code" @bind="i.Code"/></td>
+                        <td><textarea aria-label="Criterion" class="form-control" rows="3" @bind="i.Criterion"></textarea></td>
+                        <td><textarea aria-label="Key courses" class="form-control" rows="3" @bind="i.Courses"></textarea></td>
+                        <td><textarea aria-label="Method" class="form-control" rows="3" @bind="i.Methods"></textarea></td>
+                        <td><textarea aria-label="Approved standard" class="form-control" rows="3" @bind="i.Standard"></textarea></td>
+                        <td><button type="button" class="btn btn-sm btn-outline-danger" @onclick="()=>p.Indicators.Remove(i)">Remove</button></td></tr>
+                    }
+                    </tbody></table></div>
+                </div>
+                break;
+            case "Courses & syllabi":
+                <div class="quality-panel">
+                    <div class="quality-section-head"><h2>Curriculum courses</h2><div class="d-flex gap-2 flex-wrap"><button type="button" class="btn btn-outline-primary btn-sm" @onclick="SyncCatalogAsync">Import active catalog</button><button type="button" class="btn btn-outline-primary btn-sm" @onclick="LinkExactCatalogAsync">Link unique code + title matches</button><button type="button" class="btn btn-outline-primary btn-sm" @onclick="AddCourse">Add course</button></div></div>
+                    <p>Catalog import adds unlinked active subjects without replacing entered specifications. Use Link unique code + title matches to apply catalog metadata to unambiguous matches; match other courses manually. No catalog approval is implied.</p>
+                    <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Code</th><th>Course</th><th>Year / term</th><th>Units</th><th>Catalog</th><th>Readiness</th><th></th></tr></thead><tbody>
+                    @foreach(var c in p.Courses)
+                    {
+                        <tr @key="c.Key"><td>@QualityRules.Missing(c.Code)</td><td>@c.Title</td><td>@c.Year @c.Term</td><td>@c.Units</td><td>@(c.CatalogId>0?$"#{c.CatalogId}":"Not linked")</td><td>@(QualityRules.HasGaps(c)?"Needs input":"Fields recorded")</td><td><button type="button" class="btn btn-sm btn-outline-primary" @onclick="()=>EditCourse(c)">Edit</button></td></tr>
+                    }
+                    </tbody></table></div>
+                </div>
+                @if(p.Courses.FirstOrDefault(c=>c.Key==courseKey) is QualityCourse course)
+                {
+                    <div class="quality-panel">
+                        <div class="quality-section-head"><h2>Course specification and syllabus</h2><button type="button" class="btn btn-outline-secondary btn-sm" @onclick='()=>courseKey=""'>Close editor</button></div>
+                        <label class="form-label">Link to current catalog subject</label>
+                        <div class="d-flex flex-wrap gap-2"><select class="form-select quality-select" @bind="linkId"><option value="0">Unlinked reference / manual course</option>
+                        @foreach(var a in catalog.Where(x=>p.Courses.All(y=>y.Key==course.Key||y.CatalogId!=x.Id)))
+                        {<option value="@a.Id">@a.Code — @a.Title (@a.Year @a.Term)</option>}
+                        </select><button type="button" class="btn btn-outline-primary" @onclick="()=>ApplyLink(course)" disabled="@(p.Cqi.Any(q=>q.CourseKey==course.Key&&q.Before!=null))">Apply catalog link</button></div>
+                        <p class="small text-muted">Applies catalog code, title, units, year and term only. The original specifications and source outcome links remain editable.</p>
+                        @if(p.ReferenceSpecifications.Count>0)
+                        {
+                            <div class="quality-resource mb-3">
+                                <h3 class="mt-0">Annex III reference specifications</h3>
+                                <p class="small">Select a suitable source specification. Combined lecture/laboratory specifications may need adaptation. Blank descriptive fields only are filled; catalog metadata and I/E/D classifications are unchanged.</p>
+                                <select class="form-select" aria-label="Source specification" @bind="specKey">
+                                    <option value="">Select reference specification</option>
+                                    @foreach(var reference in p.ReferenceSpecifications.OrderBy(x=>x.Title))
+                                    {
+                                        <option value="@reference.Key">@reference.Title</option>
+                                    }
+                                </select>
+                                @if(p.ReferenceSpecifications.FirstOrDefault(x=>x.Key==specKey) is QualityCourse source)
+                                {
+                                    <p class="small mt-2 mb-1">Source units: @source.Units · Contact hours: @source.LectureLabHours</p>
+                                    <p class="small">@source.Description</p>
+                                    <button type="button" class="btn btn-sm btn-outline-primary" @onclick="()=>ApplySpecification(course)">Fill blank specification fields</button>
+                                }
+                            </div>
+                        }
+                        <label class="form-label">Specification source / review note</label>
+                        <input class="form-control mb-3" @bind="course.SpecificationReference" />
+                        <div class="quality-form-grid">
+                            <div><label class="form-label">Course code</label><input class="form-control" @bind="course.Code" /></div>
+                            <div><label class="form-label">Course title</label><input class="form-control" @bind="course.Title" /></div>
+                            <div><label class="form-label">Credit units</label><input class="form-control" @bind="course.Units" /></div>
+                            <div><label class="form-label">Year level</label><input class="form-control" @bind="course.Year" /></div>
+                            <div><label class="form-label">Semester / term</label><input class="form-control" @bind="course.Term" /></div>
+                            <div><label class="form-label">Curriculum component</label><input class="form-control" @bind="course.Category" /></div>
+                            <div><label class="form-label">Lecture / laboratory contact hours</label><input class="form-control" @bind="course.LectureLabHours" /></div>
+                            <div><label class="form-label">Prerequisites / co-requisites (enter None if verified)</label><input class="form-control" @bind="course.Prerequisites" /></div>
+                        </div>
+                        <label class="form-label mt-3">Course description</label><textarea class="form-control" rows="3" @bind="course.Description"></textarea>
+                        <label class="form-label mt-3">Course outcomes (CO codes and statements)</label><textarea class="form-control" rows="3" @bind="course.CourseOutcomes"></textarea>
+                        <label class="form-label mt-3">Original source outcome links (reference only)</label><textarea class="form-control" rows="3" @bind="course.SourceOutcomeLinks"></textarea>
+                        <label class="form-label mt-3">Course outline / weekly topics and unit outcomes</label><textarea class="form-control" rows="3" @bind="course.Outline"></textarea>
+                        <label class="form-label mt-3">Teaching and learning activities</label><textarea class="form-control" rows="3" @bind="course.Activities"></textarea>
+                        <label class="form-label mt-3">Assessment tasks and outcome alignment</label><textarea class="form-control" rows="3" @bind="course.Assessment"></textarea>
+                        <label class="form-label mt-3">Final grade evaluation (approved grading configuration reference)</label><textarea class="form-control" rows="3" @bind="course.Grading"></textarea>
+                        <label class="form-label mt-3">Learning resources</label><textarea class="form-control" rows="3" @bind="course.References"></textarea>
+                        <label class="form-label mt-3">Course policies and standards</label><textarea class="form-control" rows="3" @bind="course.Policies"></textarea>
+                        <label class="form-label mt-3">Effectiveness / revision information</label><textarea class="form-control" rows="3" @bind="course.RevisionNote"></textarea>
+                        <label class="form-label mt-3">Required faculty competencies</label><textarea class="form-control" rows="3" @bind="course.FacultyCompetencies"></textarea>
+                        <button type="button" class="btn btn-outline-danger mt-3" disabled="@(p.Resources.Any(r=>r.CourseKey==course.Key)||p.Cqi.Any(q=>q.CourseKey==course.Key))" @onclick="()=>RemoveCourse(course)">Remove course from draft</button>
+                        <small class="d-block text-muted mt-1">Removing a draft course never deletes the subject catalog. Unlink its resources and CQI records first.</small>
+                    </div>
+                }
+                break;
+            case "Curriculum map":
+                <div class="quality-panel">
+                    <h2>Curriculum mapping</h2>
+                    <p>I — Introductory · E — Enabling · D — Demonstrating. Choose an approved mapping for each applicable course and outcome. Source links are not automatically classified.</p>
+                    <div class="table-responsive"><table class="table quality-map align-middle"><thead><tr><th>Course</th>@foreach(var o in p.Outcomes){<th title="@o.Text">@o.Code</th>}</tr></thead><tbody>
+                    @foreach(var c in p.Courses)
+                    {
+                        <tr @key="c.Key"><th>@c.Code @c.Title</th>
+                        @foreach(var o in p.Outcomes)
+                        {
+                            var value=c.Mapping.TryGetValue(o.Code,out var m)?m:"";
+                            <td><select aria-label="@($"{c.Title}, outcome {o.Code}")" class="form-select form-select-sm" value="@value" @onchange="e=>SetMapping(c,o.Code,e.Value?.ToString()??string.Empty)"><option value="">—</option><option value="I">I</option><option value="E">E</option><option value="D">D</option></select></td>
+                        }
+                        </tr>
+                    }
+                    </tbody></table></div>
+                    <h3>Outcome coverage</h3>
+                    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Outcome</th><th>Introductory</th><th>Enabling</th><th>Demonstrating</th></tr></thead><tbody>
+                    @foreach(var o in p.Outcomes){<tr><td>@o.Code — @o.Text</td>@foreach(var m in new[]{"I","E","D"}){<td>@p.Courses.Count(c=>c.Mapping.TryGetValue(o.Code,out var v)&&v==m)</td>}</tr>}
+                    </tbody></table></div>
+                </div>
+                break;
+            case "Faculty & resources":
+                <div class="quality-panel">
+                    <h2>Faculty teaching assignments</h2>
+                    <p>Retrieve the historical faculty assignments associated with subject catalog records belonging to this curriculum. Official ranks, degrees, employment status, licenses and experience still require verified personnel records.</p>
+                    <div class="quality-form-grid">
+                        <div><label class="form-label">School year 1 (exact class-offering value)</label><input class="form-control" @bind="year1" placeholder="e.g. 2024-2025"/></div>
+                        <div><label class="form-label">School year 2 (exact class-offering value)</label><input class="form-control" @bind="year2" placeholder="e.g. 2025-2026"/></div>
+                    </div>
+                    <button type="button" class="btn btn-outline-primary mt-2" @onclick="CaptureFacultyAsync">Capture assignments</button>
+                    <p class="mt-2 small text-muted">Captured: @QualityRules.Missing(p.AssignmentCapturedUtc) · @p.AssignmentSchoolYears · @p.AssignmentSnapshot.Count record(s)</p>
+                    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Faculty</th><th>Reported position</th><th>Course</th><th>Term</th><th>Year</th></tr></thead><tbody>
+                    @foreach(var a in p.AssignmentSnapshot){<tr><td>@a.Name</td><td>@a.Position</td><td>@a.Code @a.Subject</td><td>@a.Term</td><td>@a.Year</td></tr>}
+                    </tbody></table></div>
+                    <label class="form-label">Verified faculty qualifications and evidence references (avoid unnecessary personal information)</label>
+                    <textarea class="form-control" rows="4" @bind="p.FacultyNotes"></textarea>
+                </div>
+                <div class="quality-panel">
+                    <h2>Resource inventory and needs</h2>
+                    <div class="quality-form-grid"><div><label class="form-label">Library evidence and coverage</label><textarea class="form-control" rows="3" @bind="p.LibraryNotes"></textarea></div><div><label class="form-label">Laboratory evidence and coverage</label><textarea class="form-control" rows="3" @bind="p.LaboratoryNotes"></textarea></div></div>
+                    <div class="d-flex gap-2 my-3"><button type="button" class="btn btn-outline-primary btn-sm" @onclick='()=>AddResource("Library")'>Add library resource</button><button type="button" class="btn btn-outline-primary btn-sm" @onclick='()=>AddResource("Laboratory")'>Add laboratory resource</button></div>
+                    <label class="form-label">Search resource records</label>
+                    <input class="form-control" @bind="resourceSearch" @bind:event="oninput" placeholder="Title, course code, equipment, or resource type" />
+                    <p class="small text-muted mt-2">Showing @Math.Min(resourceLimit,FilterResources(p).Count()) of @FilterResources(p).Count() matching entries (@p.Resources.Count total).</p>
+                    @foreach(var r in FilterResources(p).Take(resourceLimit))
+                    {
+                        <div class="quality-resource" @key="r">
+                            <div class="quality-section-head"><strong>@r.Kind</strong><button type="button" class="btn btn-sm btn-outline-danger" @onclick="()=>p.Resources.Remove(r)">Remove</button></div>
+                            <div class="quality-form-grid">
+                                <div><label class="form-label">Name / title</label><input class="form-control" @bind="r.Name"/></div>
+                                <div><label class="form-label">Linked course (optional)</label><select class="form-select" @bind="r.CourseKey"><option value="">Program-wide / not linked</option>@foreach(var c in p.Courses){<option value="@c.Key">@c.Code @c.Title</option>}</select></div>
+                                <div><label class="form-label">Reference / call number / specification</label><textarea class="form-control" rows="2" @bind="r.Reference"></textarea></div>
+                                <div><label class="form-label">Verification (date, source, condition)</label><textarea class="form-control" rows="2" @bind="r.Verification"></textarea></div>
+                                @if(r.Kind=="Laboratory")
+                                {
+                                    <div><label class="form-label">Required quantity</label><input type="number" min="0" class="form-control" @bind="r.Required"/></div>
+                                    <div><label class="form-label">Available quantity</label><input type="number" min="0" class="form-control" @bind="r.Available"/></div>
+                                    <div class="@(r.Gap>0?"text-danger":"text-muted")">Shortfall: @(r.Gap?.ToString()??"Not assessed")</div>
+                                }
+                            </div>
+                        </div>
+                    }
+                    @if(FilterResources(p).Count()>resourceLimit)
+                    {
+                        <button type="button" class="btn btn-outline-secondary mt-3" @onclick="()=>resourceLimit+=30">Show 30 more resources</button>
+                    }
+                </div>
+                break;
+            case "CQI evidence":
+                <div class="quality-panel">
+                    <div class="quality-section-head"><h2>Assessment evidence and improvement cycle</h2><div class="d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-primary" @onclick="RefreshAssessmentsAsync">Refresh assessments</button><button type="button" class="btn btn-sm btn-outline-primary" @onclick="()=>p.Cqi.Add(new QualityCqi())">Add CQI record</button></div></div>
+                    <p>Link an approved, maximum-confirmed assessment item to a course outcome. Counts use recorded final raw points and the latest correction; the denominator for observed attainment is valid scored enrollment records. Unscored enrollments are listed separately. Item-level evidence is provisional until the academic reviewer confirms cohort, assessment alignment, exclusions and comparability.</p>
+                    @foreach(var q in p.Cqi)
+                    {
+                        <div class="quality-resource" @key="q.Key">
+                            <div class="quality-section-head"><strong>Outcome / intervention record</strong><button type="button" class="btn btn-sm btn-outline-danger" @onclick="()=>p.Cqi.Remove(q)">Remove</button></div>
+                            <div class="quality-form-grid">
+                                <div><label class="form-label">Catalog-linked course</label><select class="form-select" @bind="q.CourseKey" disabled="@(q.Before!=null)"><option value="">Select</option>@foreach(var c in p.Courses.Where(c=>c.CatalogId>0)){<option value="@c.Key">@c.Code @c.Title</option>}</select></div>
+                                <div><label class="form-label">Course outcome / indicator and alignment evidence</label><input class="form-control" @bind="q.Outcome" disabled="@(q.Before!=null)"/></div>
+                                <div><label class="form-label">Raw-score threshold (%)</label><input type="number" min="0" max="100" step="0.01" class="form-control" @bind="q.ScoreThreshold" disabled="@(q.Before!=null)"/></div>
+                                <div><label class="form-label">Target attainment (%)</label><input type="number" min="0" max="100" step="0.01" class="form-control" @bind="q.Target" disabled="@(q.Before!=null)"/></div>
+                            </div>
+                            <label class="form-label mt-3">Assessment (class, term, item)</label>
+                            <select class="form-select" value="@GetItem(q.Key)" @onchange="e=>SelectItem(q.Key,e.Value?.ToString())">
+                                <option value="0">Select assessment</option>
+                                @foreach(var item in assessments){<option value="@item.ItemId">@item.Code · @item.Section · @item.Term @item.Year · @item.Label [@item.ItemId]</option>}
+                            </select>
+                            <div class="small text-muted mt-1">The server verifies that the selected assessment belongs to the linked catalog subject. The 75% / 80% defaults reflect several BET-EET course targets; confirm or adjust for each approved assessment.</div>
+                            <div class="d-flex gap-2 flex-wrap my-2">
+                                <button type="button" class="btn btn-sm btn-outline-primary" disabled="@(GetItem(q.Key)==0||q.Before!=null)" @onclick="()=>CaptureAsync(q,false)">Capture baseline</button>
+                                <button type="button" class="btn btn-sm btn-outline-primary" disabled="@(GetItem(q.Key)==0||q.Before==null||string.IsNullOrWhiteSpace(q.Action))" @onclick="()=>CaptureAsync(q,true)">Capture follow-up</button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(q.Before==null)" @onclick="()=>ResetCapture(q)">Clear captures in draft</button>
+                            </div>
+                            <div class="quality-form-grid">
+                                @foreach(var pair in new[]{("Baseline",q.Before),("Follow-up",q.After)})
+                                {
+                                    <div class="quality-evidence"><strong>@pair.Item1</strong>
+                                    @if(pair.Item2 is QualityResult r)
+                                    {
+                                        <div class="mt-1">@r.Label</div>
+                                        <div class="quality-rate">@(r.Rate.HasValue?$"{r.Rate.Value:0.##}%":"Not available")</div>
+                                        <div>@r.Attained attained · @r.Scored valid scored / @r.Enrolled enrollments · @r.Invalid invalid</div>
+                                        <div>@r.Interpretation</div><small>@r.CapturedUtc (UTC)</small>
+                                    }else{<p class="text-muted mb-0">Not captured</p>}
+                                    </div>
+                                }
+                            </div>
+                            @if(q.Before?.Complete==true && q.After?.Complete==true)
+                            {
+                                <p class="mt-2 mb-1">Observed change: @((q.After.Rate!.Value-q.Before.Rate!.Value).ToString("+0.##;-0.##;0")) percentage points. Confirm the comparability of assessments and cohorts; this does not establish causation.</p>
+                            }
+                            <div class="quality-form-grid mt-3">
+                                <div><label class="form-label">Reviewed root cause</label><textarea class="form-control" rows="2" @bind="q.Cause"></textarea></div>
+                                <div><label class="form-label">Intervention / action</label><textarea class="form-control" rows="2" @bind="q.Action"></textarea></div>
+                                <div><label class="form-label">Responsible person / unit</label><input class="form-control" @bind="q.Owner"/></div>
+                                <div><label class="form-label">Due date / review period</label><input class="form-control" @bind="q.Due"/></div>
+                            </div>
+                            <label class="form-label mt-2">Follow-up findings and comparability review</label>
+                            <textarea class="form-control" rows="3" @bind="q.FollowUp"></textarea>
+                        </div>
+                    }
+                </div>
+                break;
+        }
+        </fieldset>
+        <div class="quality-footer"><button type="button" class="btn btn-primary" disabled="@busy" @onclick="SaveDraftAsync">Save draft</button><span>Changes are not persisted until saved.</span></div>
+    }
+    else if(busy){<p class="mt-3">Loading…</p>}
+</div>

@@ -1,0 +1,131 @@
+@page "/admin/training-directory"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Services
+@attribute [Authorize(Roles="Admin")]
+@inject TeacherAssessmentService Service
+@inject AuthenticationStateProvider Auth
+@inject ILogger<TrainingOpportunityDirectory> Logger
+
+<PageTitle>Training Provider &amp; Opportunity Directory | STRIDE</PageTitle>
+<h3>Training Provider &amp; Opportunity Directory</h3>
+<p class="text-muted">Maintain a university-wide directory. Only published opportunities checked against a source within the last 30 days, and not already past their deadline or end date, appear as current in teacher discovery.</p>
+@if(message is not null){<div class="alert @(error?"alert-danger":"alert-success")" role="status">@message</div>}
+<div class="d-flex flex-wrap gap-2 mb-3">
+    <button class="btn btn-outline-secondary" @onclick="LoadAsync" disabled="@busy">Refresh Directory</button>
+    <button class="btn @(tab==0?"btn-primary":"btn-outline-primary")" @onclick="()=>tab=0">Providers (@directory.Providers.Count)</button>
+    <button class="btn @(tab==1?"btn-primary":"btn-outline-primary")" @onclick="()=>tab=1">Training Listings (@directory.Opportunities.Count)</button>
+</div>
+@if(tab==0)
+{
+    <div class="card mb-3">
+        <div class="card-header"><strong>@(provider.Id==0?"Add training facility / provider":"Edit provider")</strong></div>
+        <div class="card-body">
+            <div class="row g-3">
+                <div class="col-md-6"><label class="form-label">Provider / facility name</label><input class="form-control" @bind="provider.Name" maxlength="200" disabled="@busy"/></div>
+                <div class="col-md-6"><label class="form-label">Official website (HTTPS)</label><input class="form-control" @bind="provider.Website" maxlength="800" disabled="@busy"/></div>
+                <div class="col-12"><label class="form-label">Specializations / disciplines / keywords</label><textarea class="form-control" rows="2" @bind="provider.Tags" maxlength="500" disabled="@busy"></textarea></div>
+                <div class="col-12 form-check ms-2"><input type="checkbox" class="form-check-input" id="provider-publish" @bind="provider.Active" disabled="@busy"/><label class="form-check-label" for="provider-publish">Publish in teacher directory (website and identity reviewed)</label></div>
+            </div>
+            <div class="mt-3 d-flex gap-2"><button class="btn btn-primary" @onclick="SaveProviderAsync" disabled="@busy">Save Provider</button><button class="btn btn-outline-secondary" @onclick="()=>provider=new()" disabled="@busy">New / Clear</button></div>
+        </div>
+    </div>
+    <div class="card mb-3">
+        <div class="card-header d-flex flex-wrap justify-content-between gap-2"><strong>Providers and teacher suggestions</strong><input class="form-control form-control-sm" style="max-width:22rem" @bind="providerSearch" @bind:event="oninput" placeholder="Search name or specializations"/></div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle">
+                <thead><tr><th>Provider</th><th>Specializations</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                @foreach(var p in directory.Providers.Where(p=>(p.Name+" "+p.Specializations).Contains(providerSearch,StringComparison.OrdinalIgnoreCase)))
+                {
+                    <tr @key="p.Id"><td><a href="@p.Website" target="_blank" rel="noopener noreferrer">@p.Name</a></td><td>@p.Specializations</td><td><span class="badge @(p.IsActive?"bg-success":"bg-secondary")">@(p.IsActive?"Published":p.Suggested?"Teacher suggestion":"Unpublished")</span></td><td><button class="btn btn-sm btn-outline-primary" @onclick="()=>EditProvider(p)" disabled="@busy">Edit / Review</button></td></tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        @if(directory.Providers.Count==0){<div class="card-body text-muted">No providers have been entered. Add one or invite faculty to suggest their training facilities.</div>}
+    </div>
+}
+else
+{
+    <div class="card mb-3">
+        <div class="card-header"><strong>@(listing.Id==0?"Add training opportunity":"Edit / re-verify listing")</strong></div>
+        <div class="card-body">
+            <div class="row g-3">
+                <div class="col-md-5"><label class="form-label">Training provider</label><select class="form-select" @bind="listing.ProviderId" disabled="@busy"><option value="0">Select provider</option>@foreach(var p in directory.Providers){<option value="@p.Id">@p.Name @(p.IsActive?"":"(unpublished)")</option>}</select></div>
+                <div class="col-md-7"><label class="form-label">Course / seminar title</label><input class="form-control" @bind="listing.Title" maxlength="250" disabled="@busy"/></div>
+                <div class="col-12"><label class="form-label">Relevant specializations, skills and search keywords</label><textarea class="form-control" rows="2" @bind="listing.Tags" maxlength="600" disabled="@busy"></textarea></div>
+                <div class="col-md-4"><label class="form-label">Format</label><select class="form-select" @bind="listing.Delivery" disabled="@busy">@foreach(var m in FacultyDevelopmentRules.Modalities){<option value="@m">@m</option>}</select></div>
+                <div class="col-md-4"><label class="form-label">Location / facility</label><input class="form-control" @bind="listing.Location" maxlength="250" disabled="@busy"/></div>
+                <div class="col-md-4"><label class="form-label">Cost (as listed, including currency)</label><input class="form-control" @bind="listing.Cost" maxlength="150" disabled="@busy" placeholder="Not confirmed if blank"/></div>
+                <div class="col-md-6"><label class="form-label">Certificate information (as listed)</label><input class="form-control" @bind="listing.Certificate" maxlength="250" disabled="@busy"/></div>
+                <div class="col-md-6"><label class="form-label">CPD information (only if verified)</label><input class="form-control" @bind="listing.Cpd" maxlength="250" disabled="@busy"/></div>
+                <div class="col-md-4"><label class="form-label">Start date (optional)</label><input type="date" class="form-control" @bind="listing.Start" disabled="@busy"/></div>
+                <div class="col-md-4"><label class="form-label">End date (optional)</label><input type="date" class="form-control" @bind="listing.End" disabled="@busy"/></div>
+                <div class="col-md-4"><label class="form-label">Registration deadline (optional)</label><input type="date" class="form-control" @bind="listing.Deadline" disabled="@busy"/></div>
+                <div class="col-12"><label class="form-label">Official training source / registration page (HTTPS)</label><input class="form-control" @bind="listing.Source" maxlength="800" disabled="@busy"/></div>
+            </div>
+            <div class="form-check mt-3"><input type="checkbox" class="form-check-input" id="listing-publish" @bind="listing.Published" disabled="@busy"/><label for="listing-publish" class="form-check-label">Publish current listing</label></div>
+            <div class="form-check"><input type="checkbox" class="form-check-input" id="listing-verify" @bind="listing.VerifiedNow" disabled="@busy"/><label for="listing-verify" class="form-check-label">I checked the official source today and confirmed this listing information is current.</label></div>
+            <p class="small text-muted mt-2">Publishing records today's verification date. If details are unknown, leave them blank. Listings need re-verification after 30 days; this module does not verify accreditation or CPD itself.</p>
+            <div class="d-flex gap-2"><button class="btn btn-primary" @onclick="SaveListingAsync" disabled="@busy">Save Listing</button><button class="btn btn-outline-secondary" @onclick="()=>listing=new()" disabled="@busy">New / Clear</button></div>
+        </div>
+    </div>
+    <div class="card mb-3">
+        <div class="card-header d-flex flex-wrap justify-content-between gap-2"><strong>All listings</strong><input class="form-control form-control-sm" style="max-width:22rem" @bind="listingSearch" @bind:event="oninput" placeholder="Search title, provider or keywords"/></div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle"><thead><tr><th>Training</th><th>Dates</th><th>Verified</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                @foreach(var o in directory.Opportunities.Where(o=>(o.Title+" "+o.Provider+" "+o.Tags).Contains(listingSearch,StringComparison.OrdinalIgnoreCase)))
+                {
+                    <tr @key="o.Id"><td><a href="@o.SourceUrl" target="_blank" rel="noopener noreferrer">@o.Title</a><div class="small">@o.Provider</div></td><td>@(o.StartDate?.ToString("yyyy-MM-dd")??"Not specified")<div class="small">Deadline: @(o.RegistrationDeadline?.ToString("yyyy-MM-dd")??"Not specified")</div></td><td>@(o.VerifiedOn?.ToString("yyyy-MM-dd")??"—")</td><td><span class="badge @(FacultyDevelopmentRules.IsCurrent(o,FacultyDevelopmentRules.Today())?"bg-success":"bg-secondary")">@FacultyDevelopmentRules.ListingStatus(o,FacultyDevelopmentRules.Today())</span></td><td><button class="btn btn-sm btn-outline-primary" @onclick="()=>EditListing(o)" disabled="@busy">Edit / Verify</button></td></tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        @if(directory.Opportunities.Count==0){<div class="card-body text-muted">No opportunities have been added. Listings are never invented or automatically published.</div>}
+    </div>
+}
+
+@code {
+    private DevelopmentDirectory directory=new(Array.Empty<DevelopmentProvider>(),Array.Empty<DevelopmentOpportunity>());
+    private ProviderEdit provider=new();
+    private ListingEdit listing=new();
+    private int tab;
+    private string providerSearch="",listingSearch="";
+    private bool busy,error;
+    private string? message;
+    private sealed class ProviderEdit
+    {
+        public int Id{get;set;} public int Revision{get;set;}
+        public string Name{get;set;}=""; public string Website{get;set;}=""; public string Tags{get;set;}="";
+        public bool Active{get;set;}
+        public DevelopmentProvider ToDto()=>new(Id,Revision,Name,Website,Tags,Active,false);
+    }
+    private sealed class ListingEdit
+    {
+        public int Id{get;set;} public int Revision{get;set;} public int ProviderId{get;set;}
+        public string Title{get;set;}="";public string Tags{get;set;}="";public string Delivery{get;set;}="Not specified";
+        public string Location{get;set;}="";public string Cost{get;set;}="";public string Certificate{get;set;}="";public string Cpd{get;set;}="";
+        public string Source{get;set;}="";public DateOnly? Start{get;set;}public DateOnly? End{get;set;}public DateOnly? Deadline{get;set;}
+        public bool Published{get;set;} public bool VerifiedNow{get;set;}
+        public DevelopmentOpportunity ToDto()=>new(Id,Revision,ProviderId,"",Title,Tags,Delivery,Location,Cost,Certificate,Cpd,Start,End,Deadline,Source,Published,null,false);
+    }
+    protected override Task OnInitializedAsync()=>LoadAsync();
+    private Task LoadAsync()=>ExecuteAsync(null,"Directory refreshed.");
+    private void EditProvider(DevelopmentProvider p)=>provider=new(){Id=p.Id,Revision=p.Revision,Name=p.Name,Website=p.Website,Tags=p.Specializations,Active=p.IsActive};
+    private void EditListing(DevelopmentOpportunity o)=>listing=new(){Id=o.Id,Revision=o.Revision,ProviderId=o.ProviderId,Title=o.Title,Tags=o.Tags,Delivery=o.Delivery,Location=o.Location,Cost=o.CostNote,Certificate=o.CertificateNote,Cpd=o.CpdNote,Start=o.StartDate,End=o.EndDate,Deadline=o.RegistrationDeadline,Source=o.SourceUrl,Published=o.IsPublished,VerifiedNow=false};
+    private Task SaveProviderAsync()=>ExecuteAsync(async actor=>{await Service.SaveDevelopmentProviderAsync(actor,provider.ToDto());provider=new();},"Provider saved.");
+    private Task SaveListingAsync()=>ExecuteAsync(async actor=>{await Service.SaveDevelopmentOpportunityAsync(actor,listing.ToDto(),listing.VerifiedNow);listing=new();},"Training listing saved.");
+    private async Task ExecuteAsync(Func<System.Security.Claims.ClaimsPrincipal,Task>? save,string success)
+    {
+        if(busy)return;busy=true;error=false;message=null;
+        try{var actor=(await Auth.GetAuthenticationStateAsync()).User;if(save is not null)await save(actor);directory=await Service.GetDevelopmentDirectoryAdminAsync(actor);message=success;}
+        catch(UnauthorizedAccessException){directory=new(Array.Empty<DevelopmentProvider>(),Array.Empty<DevelopmentOpportunity>());error=true;message="Administrator access is required.";}
+        catch(InvalidOperationException ex){error=true;message=ex.Message;}
+        catch(Exception ex){Logger.LogError(ex,"Training directory operation failed");error=true;message="Could not complete the operation. Refresh and try again.";}
+        finally{busy=false;}
+    }
+}

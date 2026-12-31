@@ -1,0 +1,34 @@
+@page "/account-recovery/reset"
+@model ResetModel
+@{
+    Layout = "/Pages/AccountRecovery/_RecoveryLayout.cshtml";
+    ViewData["Title"] = "Reset password";
+}
+<div class="recovery-card">
+    <a class="back" href="/account-recovery">← Request a new link</a>
+    <h1>Choose a new password</h1>
+    @if (Model.Completed)
+    {
+        <div class="notice" role="status">Your password has been changed. You can now log in with your new password. Your account and academic records are unchanged.</div>
+        <a class="button" href="/Account/Login">Return to login</a>
+    }
+    else
+    {
+        <p>Use the secure link sent to your registered email address.</p>
+        <form method="post" asp-antiforgery="true" id="reset-form">
+            <input asp-for="Id" type="hidden" />
+            <input asp-for="Token" type="hidden" />
+            <div asp-validation-summary="All" class="error" role="alert"></div>
+            <p class="error" id="missing-link" hidden>This link is missing its recovery code. Request a new link.</p>
+            <label asp-for="Password">New password</label>
+            <input name="Password" id="Password" type="password" autocomplete="new-password" maxlength="128" required />
+            <label asp-for="ConfirmPassword">Confirm new password</label>
+            <input name="ConfirmPassword" id="ConfirmPassword" type="password" autocomplete="new-password" maxlength="128" required />
+            <button type="submit" id="submit-reset" disabled>Reset password</button>
+        </form>
+        <noscript><p class="error">Enable JavaScript to read the secure reset link, or contact the administrator.</p></noscript>
+    }
+</div>
+@section Scripts {
+    <script src="/js/password-recovery-reset.js"></script>
+}

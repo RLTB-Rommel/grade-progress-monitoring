@@ -1,0 +1,270 @@
+@page "/admin/student-retention"
+@rendermode InteractiveServer
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@attribute [Authorize(Roles = "Admin")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthState
+@inject ILogger<StudentAcademicRetentionReview> Logger
+
+<PageTitle>Student Academic Retention Review | STRIDE</PageTitle>
+<h3>Student Academic Retention Review</h3>
+<p class="text-muted">Record official semester summaries verified with the University Registrar. This does not assign academic standing, alter grades or dismiss students.</p>
+<div class="mb-3 d-flex gap-2 flex-wrap">
+    <a href="/admin/student-residency" class="btn btn-outline-secondary btn-sm">Residency review</a>
+    <a href="https://www.tupcavite.edu.ph/static/pdf/tup_code.pdf#page=135" target="_blank" rel="noopener noreferrer" class="btn btn-outline-primary btn-sm">TUP Code of 2022 · Arts. 274–279</a>
+</div>
+@if (message is not null)
+{
+    <div class="alert @(isError ? "alert-warning" : "alert-success")" role="status">@message</div>
+}
+<div class="card mb-3">
+    <div class="card-header fw-semibold">Find linked student</div>
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-8">
+                <label class="form-label" for="ret-number">Exact student number</label>
+                <input id="ret-number" maxlength="100" class="form-control" @bind="searchNumber" @bind:event="oninput" disabled="@busy" />
+            </div>
+            <div class="col-md-4"><button type="button" class="btn btn-primary" @onclick="SearchAsync" disabled="@(busy || string.IsNullOrWhiteSpace(searchNumber))">Find student</button></div>
+        </div>
+        @if (data is not null) { <div class="mt-3"><strong>@data.StudentName</strong> · @data.StudentNumber</div> }
+    </div>
+</div>
+@if (data is not null)
+{
+    <div class="card mb-3">
+        <div class="card-header fw-semibold">Choose the academic term</div>
+        <div class="card-body">
+            <div class="row g-2 align-items-end">
+                <div class="col-md-4">
+                    <label class="form-label" for="ret-year">School year (starting year)</label>
+                    <input id="ret-year" class="form-control" type="number" min="1900" max="2100" @bind="year" disabled="@busy" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="ret-term">Term</label>
+                    <select id="ret-term" class="form-select" @bind="term" disabled="@busy">
+                        <option value="">Select term</option>
+                        @foreach (var t in AcademicRetentionRules.Terms) { <option value="@t">@t</option> }
+                    </select>
+                </div>
+                <div class="col-md-4"><button class="btn btn-outline-primary" type="button" @onclick="SelectTerm" disabled="@(busy || year is not (>= 1900 and <= 2100) || string.IsNullOrWhiteSpace(term))">Open term record</button></div>
+            </div>
+        </div>
+    </div>
+    @if (selectedYear.HasValue && selectedTerm is not null)
+    {
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">
+                @AcademicRetentionRules.YearLabel(selectedYear.Value) · @selectedTerm · @(selectedLatest is null ? "New verification" : $"Revision {selectedLatest.Revision + 1}")
+            </div>
+            <div class="card-body">
+                @if (selectedLatest is { Withdrawn: true })
+                {
+                    <div class="alert alert-warning">The last term verification was withdrawn.</div>
+                }
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label for="ret-load" class="form-label">Official enrolled units</label>
+                        <input id="ret-load" class="form-control" type="number" min=".01" max="100" step=".01" @bind="enrolled" disabled="@busy" />
+                    </div>
+                    <div class="col-md-4">
+                        <label for="ret-status" class="form-label">Official status during this term</label>
+                        <select id="ret-status" class="form-select" @bind="during" disabled="@busy">
+                            @foreach (var s in Enum.GetValues<VerifiedAcademicStatus>()) { <option value="@s">@AcademicRetentionRules.StatusLabel(s)</option> }
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label for="ret-outcome" class="form-label">Confirmed official outcome of term</label>
+                        <select id="ret-outcome" class="form-select" @bind="outcome" disabled="@busy">
+                            @foreach (var s in Enum.GetValues<VerifiedAcademicStatus>()) { <option value="@s">@AcademicRetentionRules.StatusLabel(s)</option> }
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="ret-prior-warning" class="form-label">Confirmed warning before this term?</label>
+                        <select id="ret-prior-warning" class="form-select" @bind="priorWarning" disabled="@busy">
+                            @foreach (var s in Enum.GetValues<VerifiedHistoryAnswer>()) { <option value="@s">@s</option> }
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="ret-prior-probation" class="form-label">Confirmed probation before this term?</label>
+                        <select id="ret-prior-probation" class="form-select" @bind="priorProbation" disabled="@busy">
+                            @foreach (var s in Enum.GetValues<VerifiedHistoryAnswer>()) { <option value="@s">@s</option> }
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <div class="form-check">
+                            <input id="ret-final" class="form-check-input" type="checkbox" @bind="finalVerified" disabled="@busy" />
+                            <label for="ret-final" class="form-check-label">Complete final grades for this semester have been verified (not estimates or partial grades).</label>
+                        </div>
+                    </div>
+                    @if (finalVerified)
+                    {
+                        <div class="col-md-4">
+                            <label for="ret-failed" class="form-label">Final failed units</label>
+                            <input id="ret-failed" class="form-control" type="number" min="0" max="100" step=".01" @bind="failedUnits" disabled="@busy" />
+                        </div>
+                        <div class="col-md-4">
+                            <label for="ret-subjects" class="form-label">Final failed subjects</label>
+                            <input id="ret-subjects" class="form-control" type="number" min="0" max="100" @bind="failedSubjects" disabled="@busy" />
+                        </div>
+                    }
+                    <div class="col-md-4">
+                        <label for="ret-dropped" class="form-label">Officially dropped subjects (if verified)</label>
+                        <input id="ret-dropped" class="form-control" type="number" min="0" max="100" @bind="dropped" disabled="@busy" />
+                    </div>
+                    <div class="col-md-4">
+                        <label for="ret-verification" class="form-label">Date verified</label>
+                        <input id="ret-verification" type="date" class="form-control" @bind="verifiedOn" @bind:format="yyyy-MM-dd" disabled="@busy" />
+                    </div>
+                    <div class="col-12">
+                        <label for="ret-reference" class="form-label">Official policy and record reference</label>
+                        <textarea id="ret-reference" rows="2" class="form-control" @bind="reference" maxlength="1000" disabled="@busy" placeholder="Registrar-confirmed record and applicable policy; no unnecessary personal information"></textarea>
+                    </div>
+                    @if (selectedLatest is not null)
+                    {
+                        <div class="col-12">
+                            <label for="ret-reason" class="form-label">Reason for revision / withdrawal (required)</label>
+                            <textarea id="ret-reason" class="form-control" rows="2" @bind="reason" maxlength="500" disabled="@busy"></textarea>
+                        </div>
+                    }
+                    <div class="col-12">
+                        <div class="form-check">
+                            <input id="ret-confirm" type="checkbox" class="form-check-input" @bind="confirmed" disabled="@busy" />
+                            <label for="ret-confirm" class="form-check-label">I verified the student's identity, official semester summary, and recorded academic status.</label>
+                        </div>
+                    </div>
+                </div>
+                <div class="d-flex gap-2 flex-wrap mt-3">
+                    <button type="button" class="btn btn-primary" @onclick="() => SaveAsync(false)" disabled="@(busy || !CanSave)">Save verified summary</button>
+                    @if (selectedLatest is { Withdrawn: false })
+                    {
+                        @if (!confirmWithdrawal)
+                        {
+                            <button type="button" class="btn btn-outline-danger" @onclick="() => confirmWithdrawal = true" disabled="@(busy || string.IsNullOrWhiteSpace(reason))">Withdraw verification</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-danger" @onclick="() => SaveAsync(true)" disabled="@(busy || string.IsNullOrWhiteSpace(reason))">Confirm withdrawal</button>
+                            <button type="button" class="btn btn-outline-secondary" @onclick="() => confirmWithdrawal = false" disabled="@busy">Cancel</button>
+                        }
+                    }
+                </div>
+                <div class="form-text">Unverified final counts stay blank, not zero. An updated or withdrawn record retains its earlier revisions.</div>
+            </div>
+        </div>
+    }
+    <div class="card">
+        <div class="card-header fw-semibold">Verified enrollment history (all revisions)</div>
+        @if (data.History.Count == 0) { <div class="card-body text-muted">No term records yet.</div> }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-striped small mb-0 align-middle">
+                    <thead><tr><th>Term</th><th>Revision</th><th>Enrolled units</th><th>Failed subjects / units</th><th>Official status</th><th>Review indicator</th><th>Verified / reference</th></tr></thead>
+                    <tbody>
+                        @foreach (var r in data.History.OrderByDescending(r => r.SchoolYearStart).ThenByDescending(r => AcademicRetentionRules.TermOrder(r.Term)).ThenByDescending(r => r.Revision))
+                        {
+                            <tr @key="r.Id">
+                                <td>@AcademicRetentionRules.YearLabel(r.SchoolYearStart) · @r.Term</td>
+                                <td>@r.Revision @(r.Withdrawn ? "(Withdrawn)" : "")</td>
+                                <td>@AcademicRetentionRules.Units(r.EnrolledUnits100)</td>
+                                <td>@(r.FailedSubjects?.ToString() ?? "—") / @AcademicRetentionRules.Units(r.FailedUnits100)</td>
+                                <td>During: @AcademicRetentionRules.StatusLabel(r.StatusDuringTerm)<div>Outcome: @AcademicRetentionRules.StatusLabel(r.ConfirmedOutcome)</div></td>
+                                <td>@(r.Withdrawn ? "Withdrawn" : AcademicRetentionRules.ReviewLabel(AcademicRetentionRules.Assess(r, data.Policy).Level))</td>
+                                <td>@r.VerifiedOn.ToString("yyyy-MM-dd")<div class="text-break">@r.RegistrarReference</div><div class="text-muted text-break">@r.ChangeReason</div></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+@code {
+    private TeacherAssessmentService.RetentionAdminData? data;
+    private StudentAcademicTermSnapshot? selectedLatest;
+    private string searchNumber = "", term = "", reference = "", reason = "";
+    private string? selectedTerm, message;
+    private int? year, selectedYear;
+    private decimal? enrolled, failedUnits;
+    private int? failedSubjects, dropped;
+    private DateOnly? verifiedOn;
+    private VerifiedAcademicStatus during, outcome;
+    private VerifiedHistoryAnswer priorWarning, priorProbation;
+    private bool busy, isError, confirmed, finalVerified, confirmWithdrawal;
+    private bool CanSave => data is not null && selectedYear.HasValue && selectedTerm is not null &&
+        confirmed && enrolled is > 0 && verifiedOn.HasValue && !string.IsNullOrWhiteSpace(reference) &&
+        (!finalVerified || (failedUnits.HasValue && failedSubjects.HasValue)) &&
+        (selectedLatest is null || !string.IsNullOrWhiteSpace(reason));
+
+    private void ClearSelection()
+    {
+        selectedYear = null; selectedTerm = null; selectedLatest = null; enrolled = failedUnits = null;
+        failedSubjects = dropped = null; during = outcome = VerifiedAcademicStatus.Unknown;
+        priorWarning = priorProbation = VerifiedHistoryAnswer.Unknown; verifiedOn = null;
+        reference = reason = ""; confirmed = finalVerified = confirmWithdrawal = false;
+    }
+    private async Task SearchAsync()
+    {
+        if (busy) return;
+        busy = true; data = null; message = null; ClearSelection();
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            data = await AssessmentService.FindRetentionStudentAsync(actor, searchNumber);
+            searchNumber = data.StudentNumber;
+        }
+        catch (UnauthorizedAccessException) { message = "Administrator authorization is required."; isError = true; }
+        catch (InvalidOperationException ex) { message = ex.Message; isError = true; }
+        catch (Exception ex) { Logger.LogWarning(ex, "Retention lookup failed"); message = "Unable to load term history. Check the database upgrade."; isError = true; }
+        finally { busy = false; }
+    }
+    private void SelectTerm()
+    {
+        if (busy || data is null || year is not (>= 1900 and <= 2100) || !AcademicRetentionRules.Terms.Contains(term)) return;
+        ClearSelection(); message = null;
+        selectedYear = year; selectedTerm = term;
+        selectedLatest = data.History.Where(r => r.SchoolYearStart == year && r.Term == term)
+            .OrderByDescending(r => r.Revision).FirstOrDefault();
+        if (selectedLatest is not { } r) return;
+        enrolled = r.EnrolledUnits100 / 100m; failedUnits = r.FailedUnits100 / 100m;
+        failedSubjects = r.FailedSubjects; dropped = r.OfficiallyDroppedSubjects;
+        finalVerified = r.FailedUnits100.HasValue; during = r.StatusDuringTerm; outcome = r.ConfirmedOutcome;
+        priorWarning = r.PriorWarning; priorProbation = r.PriorProbation; reference = r.RegistrarReference;
+        // Date and confirmation must be entered afresh for each revised verification.
+    }
+    private async Task SaveAsync(bool withdraw)
+    {
+        if (busy || data is null || selectedYear is null || selectedTerm is null ||
+            (!withdraw && !CanSave) || (withdraw && (!confirmWithdrawal || string.IsNullOrWhiteSpace(reason)))) return;
+        if (AcademicRiskRules.NormalizeStudentNumber(searchNumber) != data.StudentNumber ||
+            selectedYear != year || selectedTerm != term)
+        {
+            message = "Student or term selection changed. Open the correct record before saving."; isError = true; return;
+        }
+        var selected = data;
+        var input = new TeacherAssessmentService.RetentionAdminInput(selected.StudentNumber, selectedYear.Value, selectedTerm,
+            enrolled ?? 0, finalVerified ? failedUnits : null, finalVerified ? failedSubjects : null, dropped,
+            during, outcome, priorWarning, priorProbation, verifiedOn ?? default, reference, confirmed, reason, withdraw);
+        busy = true; message = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            await AssessmentService.SaveRetentionTermAsync(actor, input, selected.StudentUserId, selectedLatest?.Id);
+            // Clear the selection immediately so a successful save cannot be repeated on a reload failure.
+            data = null; ClearSelection();
+            message = withdraw ? "Verification withdrawn; audit history retained." : "Verified semester summary saved.";
+            isError = false;
+            try { data = await AssessmentService.FindRetentionStudentAsync(actor, selected.StudentNumber); }
+            catch (Exception ex) { Logger.LogWarning(ex, "Term saved but reload failed"); message += " Find the student again to reload."; }
+        }
+        catch (UnauthorizedAccessException) { message = "Administrator authorization is required."; isError = true; }
+        catch (InvalidOperationException ex) { message = ex.Message; isError = true; }
+        catch (Exception ex) { Logger.LogWarning(ex, "Term save failed"); message = "Could not confirm save. Reload before retrying."; isError = true; }
+        finally { busy = false; }
+    }
+}

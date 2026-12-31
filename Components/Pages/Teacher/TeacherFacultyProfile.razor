@@ -1,0 +1,104 @@
+@page "/teacher/faculty-profile"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Services
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider Auth
+@inject ILogger<TeacherFacultyProfile> Logger
+
+<PageTitle>My Faculty Profile | STRIDE</PageTitle>
+<h3>My Faculty Profile</h3>
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(error ? "alert-danger" : "alert-success")" role="status">@message</div>
+}
+@if (profile is not null)
+{
+    <div class="card mb-3">
+        <div class="card-header fw-semibold">Faculty information</div>
+        <div class="card-body">
+            <dl class="row mb-3">
+                <dt class="col-md-3">Name</dt>
+                <dd class="col-md-9">@profile.InstructorName</dd>
+                <dt class="col-md-3">College</dt>
+                <dd class="col-md-9">@profile.College</dd>
+                <dt class="col-md-3">Department</dt>
+                <dd class="col-md-9">@profile.Department</dd>
+            </dl>
+            <label class="form-label" for="faculty-position">Official faculty position</label>
+            <input id="faculty-position" class="form-control" @bind="position" @bind:event="oninput"
+                   maxlength="150" placeholder="Enter your official faculty position" disabled="@busy" />
+            <p class="small text-muted mt-2">This is your self-entered reporting position. It will be prefilled in your monthly IFAR; it does not change your institutional role or permissions.</p>
+            <button type="button" class="btn btn-primary" @onclick="SaveAsync"
+                    disabled="@(busy || string.IsNullOrWhiteSpace(position))">Save Faculty Profile</button>
+            <a class="btn btn-outline-secondary ms-2" href="/teacher/ifar">Monthly IFAR</a>
+            <a class="btn btn-outline-primary ms-2 mt-1" href="/teacher/faculty-introduction">Student-Facing Introduction</a>
+        </div>
+    </div>
+}
+else if (busy)
+{
+    <p>Loading faculty profile...</p>
+}
+else
+{
+    <button class="btn btn-outline-secondary" @onclick="LoadAsync">Retry</button>
+}
+
+@code {
+    private TeacherAssessmentService.FacultyProfileInfo? profile;
+    private string position = "";
+    private string? message;
+    private bool busy, error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        if (busy) return;
+        busy = true; error = false; message = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            profile = await AssessmentService.GetFacultyProfileAsync(actor);
+            position = profile.FacultyPosition ?? "";
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (busy || profile is null) return;
+        busy = true; error = false; message = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            profile = await AssessmentService.SaveFacultyPositionAsync(actor, position, profile.FacultyPosition);
+            position = profile.FacultyPosition ?? "";
+            message = "Faculty position saved. It will be automatically filled in future monthly IFARs.";
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+
+    private void ShowError(Exception ex)
+    {
+        error = true;
+        if (ex is UnauthorizedAccessException)
+        {
+            profile = null;
+            position = "";
+            message = "This profile is not available to your account.";
+        }
+        else if (ex is InvalidOperationException) message = ex.Message;
+        else
+        {
+            Logger.LogError(ex, "Faculty profile operation failed");
+            message = "Could not load or save the faculty profile. Refresh and try again.";
+        }
+    }
+}

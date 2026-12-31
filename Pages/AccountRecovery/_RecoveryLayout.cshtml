@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>@ViewData["Title"] — STRIDE</title>
+    <link rel="stylesheet" href="/css/password-recovery.css" />
+    <link rel="stylesheet" href="/css/stride-password-visibility.css" />
+</head>
+<body>
+<header class="recovery-header">
+    <a href="/">STRIDE</a>
+</header>
+<main class="recovery-main">
+    @RenderBody()
+</main>
+@await RenderSectionAsync("Scripts", required: false)
+    <script src="/js/stride-password-visibility.js" defer></script>
+</body>
+</html>

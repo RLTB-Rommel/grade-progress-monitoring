@@ -1,0 +1,141 @@
+@page "/admin/student-academic-profiles"
+@rendermode InteractiveServer
+
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+
+@attribute [Authorize(Roles = "Admin")]
+@inject AuthenticationStateProvider AuthState
+@inject StudentAcademicProfileService ProfileService
+@inject ILogger<StudentAcademicProfiles> Logger
+
+<PageTitle>Student Academic Profiles | STRIDE</PageTitle>
+
+<h3 class="mb-1">Student Academic Profiles</h3>
+<p class="text-muted">Find the student's self-reported profile for academic advising and future Registrar verification.</p>
+
+<div class="card mb-3">
+    <div class="card-header fw-semibold">Find a linked student</div>
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-8">
+                <label class="form-label" for="profile-number">Exact institutional student number</label>
+                <input id="profile-number" class="form-control" maxlength="100" @bind="searchNumber" @bind:event="oninput" disabled="@busy" />
+            </div>
+            <div class="col-md-4">
+                <button type="button" class="btn btn-primary" disabled="@(busy || string.IsNullOrWhiteSpace(searchNumber))" @onclick="FindAsync">
+                    @(busy ? "Searching..." : "Find Student")
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert alert-warning" role="status">@message</div>
+}
+
+@if (data is not null)
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <h5 class="mb-2">@data.Identity.RosterName</h5>
+            <div><strong>Student number:</strong> @data.Identity.StudentNumber</div>
+            <div><strong>Registered email:</strong> @data.Identity.RegisteredEmail</div>
+            <div><strong>Roster sections:</strong> @data.Identity.RosterSections</div>
+            <div><strong>Linked class offerings:</strong> @data.Identity.LinkedClassCount</div>
+        </div>
+    </div>
+
+    @if (data.History.Count == 0)
+    {
+        <div class="alert alert-info"><strong>Not yet submitted.</strong> Ask the student to complete My Academic Profile.</div>
+    }
+    else
+    {
+        var row = data.History.FirstOrDefault(x => x.Revision == selectedRevision) ?? data.History[0];
+        var current = row.Revision == data.History[0].Revision;
+        <div class="card mb-3">
+            <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <span class="fw-semibold">@(current ? "Latest submission" : "Previous submission")</span>
+                <span class="badge text-bg-warning">Self-reported — not Registrar-verified</span>
+            </div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-6"><div class="small text-muted">Program</div><div class="fw-semibold">@row.ProgramLabel</div></div>
+                    <div class="col-md-6"><div class="small text-muted">Submitted (PH time)</div><div>@StudentAcademicProfileService.FormatPhilippineTime(row.SubmittedAtUtc) · Revision @row.Revision</div></div>
+                    <div class="col-md-4"><div class="small text-muted">First TUP admission school year</div><div>@StudentAcademicProfileService.FormatSchoolYear(row.FirstAdmissionYear)</div></div>
+                    <div class="col-md-4"><div class="small text-muted">First TUP admission term</div><div>@row.FirstAdmissionTerm</div></div>
+                    <div class="col-md-4"><div class="small text-muted">Exact first admission date</div><div>@(row.FirstAdmissionDate?.ToString("yyyy-MM-dd") ?? "Not supplied")</div></div>
+                    <div class="col-md-4"><div class="small text-muted">Initial entry route</div><div>@row.EntryRoute</div></div>
+                    <div class="col-md-4"><div class="small text-muted">Shifted programs?</div><div>@row.ShiftedProgram</div></div>
+                    <div class="col-md-4"><div class="small text-muted">Interrupted studies?</div><div>@row.InterruptedStudies</div></div>
+                    <div class="col-md-4"><div class="small text-muted">Reported school year and term</div><div>@StudentAcademicProfileService.FormatSchoolYear(row.CurrentSchoolYear) · @row.CurrentTerm</div></div>
+                    <div class="col-md-4"><div class="small text-muted">Current year level</div><div>@StudentAcademicProfileService.FormatLevel(row.YearLevel)</div></div>
+                    <div class="col-md-4"><div class="small text-muted">Enrollment classification</div><div>@row.EnrollmentStatus</div></div>
+                    <div class="col-md-6"><div class="small text-muted">Previously failed subjects still to be cleared</div><div>@(row.OutstandingFailedSubjects?.ToString() ?? "Not supplied")</div></div>
+                </div>
+            </div>
+            <div class="card-footer text-muted small">This information cannot establish a student's official academic classification, failure count, maximum residency, or dismissal eligibility. Verify the official university record separately.</div>
+        </div>
+        <div class="card">
+            <div class="card-header fw-semibold">Submission history (latest 50)</div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr><th>Revision</th><th>Submitted (PH time)</th><th>Program</th><th>Reported academic year</th><th>Action</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in data.History)
+                        {
+                            <tr>
+                                <td>@item.Revision @if (item.Revision == data.History[0].Revision) { <span class="badge text-bg-success ms-1">Latest</span> }</td>
+                                <td>@StudentAcademicProfileService.FormatPhilippineTime(item.SubmittedAtUtc)</td>
+                                <td>@item.ProgramLabel</td>
+                                <td>@StudentAcademicProfileService.FormatSchoolYear(item.CurrentSchoolYear) · @item.CurrentTerm</td>
+                                <td><button class="btn btn-sm btn-outline-primary" type="button" disabled="@(item.Revision == row.Revision)" @onclick="() => SelectRevision(item.Revision)">View</button></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private string searchNumber = "";
+    private string? message;
+    private bool busy;
+    private StudentAcademicProfileAdminView? data;
+    private int selectedRevision;
+
+    private void SelectRevision(int revision) => selectedRevision = revision;
+
+    private async Task FindAsync()
+    {
+        if (busy) return;
+        busy = true;
+        data = null;
+        message = null;
+        selectedRevision = 0;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            data = await ProfileService.FindForAdminAsync(actor, searchNumber);
+            selectedRevision = data.History.FirstOrDefault()?.Revision ?? 0;
+        }
+        catch (StudentAcademicProfileException ex) { message = ex.Message; }
+        catch (UnauthorizedAccessException) { message = "Administrator access is no longer active."; }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Student academic profile search failed ({Type}).", ex.GetType().Name);
+            message = "Could not load the requested profile. Try again.";
+        }
+        finally { busy = false; }
+    }
+}

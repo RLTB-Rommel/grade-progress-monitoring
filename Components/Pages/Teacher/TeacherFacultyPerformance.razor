@@ -1,0 +1,476 @@
+@page "/teacher/faculty-performance"
+@rendermode InteractiveServer
+@using System.Globalization
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using Microsoft.JSInterop
+@using GradeProgressMonitoring.Services
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject ILogger<TeacherFacultyPerformance> Logger
+
+<PageTitle>Faculty Performance (IPCR) | STRIDE</PageTitle>
+<h3>Faculty Performance (IPCR)</h3>
+<p class="text-muted">Targets, actual accomplishments and editable Word reports for each half-year.</p>
+
+<div class="card mb-3">
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label" for="ipcr-year">Calendar year</label>
+                <input id="ipcr-year" class="form-control" type="number" min="2000" max="2099" @bind="year" disabled="@busy" />
+            </div>
+            <div class="col-md-4">
+                <label class="form-label" for="ipcr-half">Reporting period</label>
+                <select id="ipcr-half" class="form-select" @bind="half" disabled="@busy">
+                    <option value="1">January–June</option>
+                    <option value="2">July–December</option>
+                </select>
+            </div>
+            <div class="col-md-5 d-flex gap-2 flex-wrap">
+                <button class="btn btn-primary" @onclick="LoadAsync" disabled="@busy">Load Period</button>
+                <button class="btn btn-outline-secondary" @onclick="PreviousAsync" disabled="@busy">Previous Period</button>
+            </div>
+        </div>
+        <div class="small text-muted mt-2">Save your changes before loading another period. This calendar reporting period is independent of the academic semester.</div>
+    </div>
+</div>
+@if (message is not null)
+{
+    <div class="alert @(error ? "alert-danger" : "alert-success")" role="status">@message</div>
+}
+@if (workspace is not null)
+{
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+        <div>
+            <h4 class="mb-1">@FacultyPerformanceCatalog.PeriodLabel(workspace.Draft.Year, workspace.Draft.Half)</h4>
+            <div>@workspace.Draft.Profile.InstructorName — @workspace.Draft.Profile.Department</div>
+            <div class="small text-muted">Reference plan revision @workspace.Draft.Revision · Accomplishment revision @workspace.Revision</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a class="btn btn-outline-primary" href="@TargetEditorLink">Edit Reference Targets / Rater</a>
+            <button class="btn btn-primary" @onclick="SaveOnlyAsync" disabled="@busy">Save IPCR Draft</button>
+        </div>
+    </div>
+    @if (workspace.Draft.CatalogVersion != FacultyPerformanceCatalog.Version)
+    {
+        <div class="alert alert-warning">This period uses an earlier reference catalog. A reviewed migration is required before saving.</div>
+    }
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">All targets</div><h3 class="mb-0">@Targets.Count</h3></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Marked completed</div><h3 class="mb-0 text-success">@Targets.Count(t => CurrentStatus(t) == "Completed")</h3></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Conducted meetings recorded</div><h3 class="mb-0">@workspace.Sources.Count(s => s.Kind == "Conducted class")</h3></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Completed consultations recorded</div><h3 class="mb-0">@workspace.Sources.Count(s => s.Kind == "Completed consultation")</h3></div></div></div>
+    </div>
+    <p class="small text-muted">Completion is faculty-reported, not an official rating. STRIDE meeting and consultation counts are available evidence, not automatic fulfillment of IPCR indicators.</p>
+
+    <div class="card mb-3">
+        <div class="card-header"><strong>Export editable Word reports</strong></div>
+        <div class="card-body d-flex flex-wrap gap-2">
+            <button class="btn btn-outline-success" @onclick="ExportTargetsAsync" disabled="@busy">Save &amp; Generate Target Report (.docx)</button>
+            <button class="btn btn-success" @onclick="ExportActualAsync" disabled="@busy">Save &amp; Generate Accomplishment Report (.docx)</button>
+            <div class="w-100 small text-muted">Both include the reference and additional targets. Actuals are only included in the accomplishment report. Ratings and signatures remain blank; Word edits do not sync back.</div>
+        </div>
+    </div>
+    <div class="nav nav-tabs mb-3" role="tablist" aria-label="IPCR sections">
+        <button class="nav-link @(tab == 0 ? "active" : "")" @onclick="() => tab = 0">Targets and Progress</button>
+        <button class="nav-link @(tab == 1 ? "active" : "")" @onclick="() => tab = 1">Additional / Administrative Targets</button>
+        <button class="nav-link @(tab == 2 ? "active" : "")" @onclick="() => tab = 2">STRIDE Evidence</button>
+    </div>
+    @if (tab == 1)
+    {
+        <div class="card mb-3">
+            <div class="card-header"><strong>@(customEditor.Key is null ? "Add an additional target" : "Edit additional target")</strong></div>
+            <div class="card-body">
+                <p class="small text-muted">Use the actual assignment or designation and confirmed institutional indicator. Categories do not assign access rights or imply institutional approval.</p>
+                <div class="row g-3">
+                    <div class="col-md-5">
+                        <label class="form-label">Function</label>
+                        <select class="form-select" @bind="customEditor.Category" disabled="@busy">
+                            @foreach (var category in FacultyPerformanceReviewRules.Categories) { <option value="@category">@category</option> }
+                        </select>
+                    </div>
+                    <div class="col-md-7">
+                        <label class="form-label">Administrative designation / assignment (optional)</label>
+                        <input class="form-control" @bind="customEditor.Role" maxlength="150" placeholder="Enter the actual committee, office or designation" disabled="@busy" />
+                    </div>
+                    <div class="col-12"><label class="form-label">Key result area / objective</label><input class="form-control" @bind="customEditor.Objective" maxlength="250" disabled="@busy" /></div>
+                    <div class="col-12"><label class="form-label">Success indicator / measure</label><textarea class="form-control" rows="2" @bind="customEditor.Measure" maxlength="500" disabled="@busy" placeholder="Define the quantity, quality or timeliness requirement for this assignment"></textarea></div>
+                    <div class="col-12"><label class="form-label">Target commitment and deadline</label><textarea class="form-control" rows="2" @bind="customEditor.Commitment" maxlength="750" disabled="@busy"></textarea></div>
+                    <div class="col-md-4"><label class="form-label">Planned quantity (optional)</label><input class="form-control" type="number" min="0.01" step="any" @bind="customEditor.Planned" disabled="@busy" /></div>
+                    <div class="col-md-8"><label class="form-label">Quantity unit (if used)</label><input class="form-control" @bind="customEditor.Unit" maxlength="80" placeholder="Reports, meetings, projects, etc." disabled="@busy" /></div>
+                    <div class="col-12"><label class="form-label">Expected supporting documents (optional)</label><textarea class="form-control" rows="2" @bind="customEditor.Evidence" maxlength="500" disabled="@busy"></textarea></div>
+                </div>
+                <div class="d-flex gap-2 mt-3">
+                    <button class="btn btn-primary" @onclick="ApplyCustom" disabled="@busy">@(customEditor.Key is null ? "Add Target" : "Apply Target Changes")</button>
+                    <button class="btn btn-outline-secondary" @onclick="ClearCustom" disabled="@busy">Clear</button>
+                </div>
+                <div class="small text-muted mt-2">Click Save IPCR Draft after adding or editing targets. Enter actual accomplishments under Targets and Progress.</div>
+            </div>
+        </div>
+        @foreach (var target in customs)
+        {
+            <div class="card mb-2" @key="target.Key">
+                <div class="card-body">
+                    <div class="small text-muted">@target.Category @(!string.IsNullOrWhiteSpace(target.Role) ? $"— {target.Role}" : "")</div>
+                    <strong>@target.Objective</strong>
+                    <div style="white-space: pre-wrap">@target.Commitment</div>
+                    <div class="d-flex gap-2 mt-2">
+                        <button class="btn btn-sm btn-outline-primary" @onclick="() => EditCustom(target)" disabled="@busy">Edit</button>
+                        <button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveCustom(target)" disabled="@(busy || HasRecordedProgress(target.Key))">Remove Unused Target</button>
+                    </div>
+                    @if (HasRecordedProgress(target.Key)) { <div class="small text-muted mt-1">A target with recorded progress cannot be removed here.</div> }
+                </div>
+            </div>
+        }
+    }
+    else if (tab == 2)
+    {
+        <div class="card mb-3">
+            <div class="card-header"><strong>Recorded evidence for this period</strong></div>
+            <div class="card-body">
+                <p class="small text-muted">Link conducted class meetings (with the latest IFAR topic), completed consultation records, or faculty-reported completed professional development to a relevant target. No student identities or consultation notes are included. Add other proof as manual dated entries.</p>
+                <label class="form-label">Attach evidence to target</label>
+                <select class="form-select mb-3" @bind="evidenceTarget" disabled="@busy">
+                    <option value="">Select target</option>
+                    @foreach (var target in Targets) { <option value="@target.Key">@target.Objective — @target.Commitment</option> }
+                </select>
+                <div class="row g-2 mb-3">
+                    <div class="col-md-4"><label class="form-label">Record type</label><select class="form-select" @bind="sourceKind" @bind:after="ResetPage">
+                        <option value="">All</option><option value="Conducted class">Conducted classes</option><option value="Completed consultation">Completed consultations</option><option value="Completed professional development">Completed professional development</option>
+                    </select></div>
+                    <div class="col-md-8"><label class="form-label">Search class or topic</label><input class="form-control" @bind="search" @bind:event="oninput" @bind:after="ResetPage" /></div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle">
+                        <thead><tr><th>Date</th><th>Record</th><th>Class / topic</th><th></th></tr></thead>
+                        <tbody>
+                        @foreach (var source in FilteredSources.Skip(sourcePage * 25).Take(25))
+                        {
+                            <tr @key="source.Key">
+                                <td>@source.Date.ToString("yyyy-MM-dd")</td>
+                                <td>@source.Kind</td>
+                                <td><strong>@source.ClassLabel</strong><div class="small">@source.Description</div></td>
+                                <td><button class="btn btn-sm btn-outline-primary" disabled="@(busy || !CanLink(source.Key))" @onclick="() => Link(source.Key)">@(AlreadyLinked(source.Key) ? "Linked" : "Link")</button></td>
+                            </tr>
+                        }
+                        @if (FilteredSources.Count == 0) { <tr><td colspan="4" class="text-muted">No matching recorded evidence.</td></tr> }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <button class="btn btn-sm btn-outline-secondary" disabled="@(sourcePage == 0)" @onclick="() => sourcePage--">Previous</button>
+                    <span class="small">@FilteredSources.Count record(s) · Page @(sourcePage + 1) of @Math.Max(1, (FilteredSources.Count + 24) / 25)</span>
+                    <button class="btn btn-sm btn-outline-secondary" disabled="@((sourcePage + 1) * 25 >= FilteredSources.Count)" @onclick="() => sourcePage++">Next</button>
+                </div>
+            </div>
+        </div>
+    }
+    else
+    {
+        @if (Targets.Count == 0)
+        {
+            <div class="alert alert-info">No targets saved for this period. Use Edit Reference Targets / Rater or add an administrative target.</div>
+        }
+        @foreach (var target in Targets)
+        {
+            var edit = edits[target.Key];
+            var stale = edit.Target != target;
+            <section class="card mb-3" @key="target.Key">
+                <div class="card-header d-flex flex-wrap justify-content-between gap-2">
+                    <div><span class="small text-muted">@target.Category</span><br /><strong>@target.Objective</strong></div>
+                    <span class="badge @(stale ? "bg-warning text-dark" : edit.Status == "Completed" ? "bg-success" : "bg-secondary") align-self-center">@(stale ? "Review revised target" : edit.Status)</span>
+                </div>
+                <div class="card-body">
+                    @if (target.Role.Length != 0) { <div class="small text-muted">@target.Role</div> }
+                    <div class="mb-2">@target.Measure</div>
+                    <div class="border rounded bg-light p-2 mb-3"><strong>Target commitment</strong><div style="white-space: pre-wrap">@target.Commitment</div></div>
+                    @if (!string.IsNullOrWhiteSpace(target.ExpectedEvidence)) { <p class="small">Expected documents: @target.ExpectedEvidence</p> }
+                    @if (stale)
+                    {
+                        <div class="alert alert-warning">
+                            Previous progress is retained against the earlier target and excluded from current results until reviewed.
+                            <div class="small mt-2">Earlier commitment: @edit.Target.Commitment</div>
+                            <button class="btn btn-sm btn-outline-dark mt-2" @onclick="() => Reconcile(target)" disabled="@busy">Review and carry progress to revised target</button>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="row g-2 align-items-end mb-3">
+                            <div class="col-md-4">
+                                <label class="form-label">Progress status (self-reported)</label>
+                                <select class="form-select" @bind="edit.Status" disabled="@busy">
+                                    @foreach (var status in FacultyPerformanceReviewRules.Statuses) { <option value="@status">@status</option> }
+                                </select>
+                            </div>
+                            @if (target.Planned.HasValue)
+                            {
+                                <div class="col-md-4"><label class="form-label">Actual cumulative quantity (@target.Unit)</label><input class="form-control" type="number" min="0" step="any" @bind="edit.Actual" disabled="@busy" /></div>
+                                <div class="col-md-4">
+                                    <div class="small text-muted">Quantity achieved vs planned (not a rating)</div>
+                                    <strong>@(edit.Actual?.ToString("0.##") ?? "—") / @target.Planned.Value.ToString("0.##") @target.Unit</strong>
+                                    @if (edit.Actual.HasValue)
+                                    {
+                                        <div class="progress mt-1" style="height: 7px"><div class="progress-bar bg-success" style="@ProgressWidth(edit.Actual.Value, target.Planned.Value)"></div></div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                            <strong>Actual accomplishments / dated entries</strong>
+                            <button class="btn btn-sm btn-outline-primary" @onclick="() => AddLog(edit)" disabled="@busy">Add Entry</button>
+                        </div>
+                        @if (edit.Logs.Count == 0) { <p class="text-muted small">No manual entry recorded.</p> }
+                        @foreach (var log in edit.Logs)
+                        {
+                            <div class="border rounded p-2 mb-2" @key="log">
+                                <div class="row g-2 align-items-end">
+                                    <div class="col-md-4"><label class="form-label small">Actual date</label><input class="form-control" type="date" @bind="log.Date" disabled="@busy" /></div>
+                                    <div class="col-md-8 text-end"><button class="btn btn-sm btn-outline-danger" @onclick="() => edit.Logs.Remove(log)" disabled="@busy">Remove Entry</button></div>
+                                    <div class="col-12"><label class="form-label small">Actual accomplishment / explanation</label><textarea class="form-control" rows="2" @bind="log.Description" maxlength="1500" disabled="@busy"></textarea></div>
+                                    <div class="col-12"><label class="form-label small">Supporting document reference (filename / link / record no.)</label><textarea class="form-control" rows="2" @bind="log.Evidence" maxlength="500" disabled="@busy"></textarea></div>
+                                </div>
+                            </div>
+                        }
+                        <div class="d-flex align-items-center justify-content-between mt-3">
+                            <strong>Linked STRIDE evidence (@edit.SourceKeys.Count)</strong>
+                            <button class="btn btn-sm btn-outline-primary" @onclick="() => OpenEvidence(target.Key)" disabled="@busy">Find Evidence</button>
+                        </div>
+                        @foreach (var key in edit.SourceKeys)
+                        {
+                            var source = workspace.Sources.FirstOrDefault(s => s.Key == key);
+                            <div class="d-flex gap-2 justify-content-between align-items-center border-bottom py-2">
+                                <span class="small">@(source is null ? $"Unavailable source {key} — verify or remove" : $"{source.Date:yyyy-MM-dd} — {source.ClassLabel}: {source.Kind}; {source.Description}")</span>
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => edit.SourceKeys.Remove(key)" disabled="@busy">Unlink</button>
+                            </div>
+                        }
+                    }
+                </div>
+            </section>
+        }
+        @if (Archived.Count > 0)
+        {
+            <div class="alert alert-warning">
+                <strong>Previous target records retained (@Archived.Count)</strong>
+                <p class="small mb-1">These targets were removed from the reference plan. Their saved progress is retained but excluded from the current report. Restore the original target in the reference targets page to see its progress again.</p>
+                @foreach (var p in Archived)
+                {
+                    <div class="border-top pt-2 small">
+                        <strong>@p.Target.Objective</strong> — @p.Target.Commitment<br />
+                        @p.Status; @p.Logs.Count dated entries; @p.SourceKeys.Count linked records
+                        @foreach (var log in p.Logs) { <div>@(log.Date?.ToString("yyyy-MM-dd") ?? "Date not recorded"): @log.Description</div> }
+                    </div>
+                }
+            </div>
+        }
+    }
+    <div class="mb-4"><button class="btn btn-primary" @onclick="SaveOnlyAsync" disabled="@busy">Save IPCR Draft</button></div>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "year")] public int? RequestedYear { get; set; }
+    [SupplyParameterFromQuery(Name = "half")] public int? RequestedHalf { get; set; }
+    private int year = FacultyPerformanceReviewRules.PhilippineToday().Month == 12 ? FacultyPerformanceReviewRules.PhilippineToday().Year + 1 : FacultyPerformanceReviewRules.PhilippineToday().Year;
+    private int half = FacultyPerformanceReviewRules.PhilippineToday().Month is >= 7 and <= 11 ? 2 : 1;
+    private int tab, sourcePage;
+    private bool busy, error;
+    private string? message;
+    private string evidenceTarget = "", sourceKind = "", search = "";
+    private IpcrWorkspace? workspace;
+    private List<IpcrWorkTarget> customs = new();
+    private readonly Dictionary<string, ProgressEdit> edits = new(StringComparer.Ordinal);
+    private CustomEdit customEditor = new();
+    private string TargetEditorLink => workspace is null ? "/teacher/performance-targets" :
+        $"/teacher/performance-targets?year={workspace.Draft.Year}&half={workspace.Draft.Half}";
+    private IReadOnlyList<IpcrWorkTarget> Targets => workspace is null ? Array.Empty<IpcrWorkTarget>() :
+        FacultyPerformanceReviewRules.CurrentTargets(workspace.Draft, customs);
+    private List<ProgressEdit> Archived => edits.Values.Where(e => !Targets.Any(t => t.Key == e.Target.Key) && HasRecordedProgress(e.Target.Key)).ToList();
+    private List<IpcrSource> FilteredSources => workspace?.Sources.Where(s =>
+        (sourceKind.Length == 0 || s.Kind == sourceKind) &&
+        (search.Length == 0 || s.ClassLabel.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+            s.Description.Contains(search, StringComparison.OrdinalIgnoreCase))).ToList() ?? new();
+    private sealed class CustomEdit
+    {
+        public string? Key { get; set; }
+        public string Category { get; set; } = "Administrative functions";
+        public string Role { get; set; } = "";
+        public string Objective { get; set; } = "";
+        public string Measure { get; set; } = "";
+        public string Commitment { get; set; } = "";
+        public decimal? Planned { get; set; }
+        public string Unit { get; set; } = "";
+        public string Evidence { get; set; } = "";
+        public IpcrWorkTarget ToTarget() => new(Key ?? "custom:" + Guid.NewGuid().ToString("N"), Category, Role, Objective, Measure, Commitment, Planned, Unit, Evidence);
+        public static CustomEdit From(IpcrWorkTarget t) => new() { Key = t.Key, Category = t.Category, Role = t.Role, Objective = t.Objective,
+            Measure = t.Measure, Commitment = t.Commitment, Planned = t.Planned, Unit = t.Unit ?? "", Evidence = t.ExpectedEvidence ?? "" };
+    }
+    private sealed class LogEdit
+    {
+        public DateOnly? Date { get; set; }
+        public string Description { get; set; } = "";
+        public string Evidence { get; set; } = "";
+    }
+    private sealed class ProgressEdit
+    {
+        public IpcrWorkTarget Target { get; set; }
+        public string Status { get; set; } = "Not started";
+        public decimal? Actual { get; set; }
+        public List<LogEdit> Logs { get; set; } = new();
+        public List<string> SourceKeys { get; set; } = new();
+        public ProgressEdit(IpcrWorkTarget t) => Target = t;
+        public ProgressEdit(IpcrWorkProgress p) : this(p.Target)
+        {
+            Status = p.Status; Actual = p.Actual;
+            Logs = p.Logs.Select(l => new LogEdit { Date = l.Date, Description = l.Accomplishment, Evidence = l.Evidence ?? "" }).ToList();
+            SourceKeys = p.SourceKeys.ToList();
+        }
+        public IpcrWorkProgress ToProgress() => new(Target, Status, Actual,
+            Logs.Select(l => new IpcrWorkLog(l.Date ?? default,l.Description,l.Evidence)).ToList(), SourceKeys.ToList());
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (RequestedYear is >= 2000 and <= 2099) year = RequestedYear.Value;
+        if (RequestedHalf is 1 or 2) half = RequestedHalf.Value;
+        await LoadAsync();
+    }
+    private async Task LoadAsync()
+    {
+        if (busy) return;
+        busy = true; error = false; message = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            var fresh = await AssessmentService.GetPerformanceReviewAsync(actor, year, half);
+            ApplyWorkspace(fresh);
+            tab = 0;
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+    private async Task PreviousAsync()
+    {
+        if (half == 1) { year--; half = 2; } else half = 1;
+        await LoadAsync();
+    }
+    private void ApplyWorkspace(IpcrWorkspace fresh)
+    {
+        workspace = fresh;
+        customs = fresh.State.CustomTargets.ToList();
+        edits.Clear();
+        foreach (var p in fresh.State.Progress) edits[p.Target.Key] = new(p);
+        EnsureEdits();
+        customEditor = new();
+        evidenceTarget = ""; sourcePage = 0;
+    }
+    private void EnsureEdits()
+    {
+        foreach (var t in Targets)
+        {
+            if (!edits.TryGetValue(t.Key, out var old)) edits[t.Key] = new(t);
+            else if (old.Target != t && !HasRecordedProgress(t.Key)) old.Target = t;
+        }
+    }
+    private bool HasRecordedProgress(string key) => edits.TryGetValue(key, out var e) &&
+        FacultyPerformanceReviewRules.HasProgress(e.ToProgress());
+    private string CurrentStatus(IpcrWorkTarget t) => edits.TryGetValue(t.Key, out var e) && e.Target == t ? e.Status : "Review";
+    private void ApplyCustom()
+    {
+        if (busy || workspace is null) return;
+        try
+        {
+            var newTarget = customEditor.ToTarget();
+            var candidate = customs.Where(t => t.Key != newTarget.Key).Append(newTarget).ToList();
+            customs = FacultyPerformanceReviewRules.ValidateCustom(candidate).ToList();
+            EnsureEdits(); ClearCustom();
+            error = false; message = "Additional target updated in the draft. Save IPCR Draft to retain it.";
+        }
+        catch (Exception ex) { ShowError(ex); }
+    }
+    private void EditCustom(IpcrWorkTarget t) => customEditor = CustomEdit.From(t);
+    private void ClearCustom() => customEditor = new();
+    private void RemoveCustom(IpcrWorkTarget t)
+    {
+        if (busy || HasRecordedProgress(t.Key)) return;
+        customs.RemoveAll(c => c.Key == t.Key);
+        edits.Remove(t.Key);
+        if (customEditor.Key == t.Key) ClearCustom();
+        if (evidenceTarget == t.Key) evidenceTarget = "";
+    }
+    private void Reconcile(IpcrWorkTarget t)
+    {
+        if (busy || !edits.TryGetValue(t.Key, out var e)) return;
+        // Numeric quantities are not comparable after a target or unit change.
+        if (e.Target.Planned != t.Planned || e.Target.Unit != t.Unit) e.Actual = null;
+        e.Target = t;
+        e.Status = "In progress";
+        error = false; message = "Previous entries carried forward for your review. Verify status and quantity before saving.";
+    }
+    private void AddLog(ProgressEdit e)
+    {
+        if (workspace is null || e.Logs.Count >= 60) return;
+        var start = FacultyPerformanceReviewRules.Start(workspace.Draft.Year, workspace.Draft.Half);
+        var end = start.AddMonths(6).AddDays(-1);
+        var today = FacultyPerformanceReviewRules.PhilippineToday();
+        if (today < start) { error = true; message = "This reporting period has not started. Record actual accomplishments when it begins."; return; }
+        e.Logs.Add(new() { Date = today > end ? null : today });
+    }
+    private void ResetPage() => sourcePage = 0;
+    private void OpenEvidence(string key) { evidenceTarget = key; sourcePage = 0; tab = 2; }
+    private bool AlreadyLinked(string key) => edits.TryGetValue(evidenceTarget, out var e) && e.SourceKeys.Contains(key);
+    private bool CanLink(string key) => edits.TryGetValue(evidenceTarget, out var e) && Targets.Any(t => t == e.Target) &&
+        !AlreadyLinked(key) && e.SourceKeys.Count < 150;
+    private void Link(string key)
+    {
+        if (!busy && CanLink(key) && workspace?.Sources.Any(s => s.Key == key) == true)
+            edits[evidenceTarget].SourceKeys.Add(key);
+    }
+    private static string ProgressWidth(decimal actual, decimal planned) =>
+        $"width: {(actual >= planned ? 100m : Math.Max(0m, actual / planned * 100m)).ToString("0.##", CultureInfo.InvariantCulture)}%;";
+    private Task SaveOnlyAsync() => SaveAsync(null);
+    private Task ExportTargetsAsync() => SaveAsync(false);
+    private Task ExportActualAsync() => SaveAsync(true);
+    private async Task SaveAsync(bool? actualReport)
+    {
+        if (busy || workspace is null) return;
+        busy = true; error = false; message = null;
+        try
+        {
+            var current = workspace;
+            if (customEditor.Key is not null || !string.IsNullOrWhiteSpace(customEditor.Objective) ||
+                !string.IsNullOrWhiteSpace(customEditor.Measure) || !string.IsNullOrWhiteSpace(customEditor.Commitment) ||
+                !string.IsNullOrWhiteSpace(customEditor.Role) || customEditor.Planned.HasValue ||
+                !string.IsNullOrWhiteSpace(customEditor.Unit) || !string.IsNullOrWhiteSpace(customEditor.Evidence))
+                throw new InvalidOperationException("Apply the additional target in its editor, or clear it, before saving.");
+            if (current.Draft.Year != year || current.Draft.Half != half)
+                throw new InvalidOperationException("Load the selected reporting period before saving.");
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            var saved = await AssessmentService.SavePerformanceReviewAsync(actor, year, half,
+                current.Draft.Revision, current.Revision, customs, edits.Values.Select(e => e.ToProgress()).ToList());
+            ApplyWorkspace(saved);
+            message = "IPCR draft saved.";
+            if (actualReport.HasValue)
+            {
+                var bytes = FacultyPerformanceReviewDocument.Build(saved, actualReport.Value);
+                using var stream = new MemoryStream(bytes);
+                using var reference = new DotNetStreamReference(stream);
+                await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/ifar-download.js");
+                await module.InvokeVoidAsync("downloadIfar", $"IPCR-{year}-H{half}-{(actualReport.Value ? "Accomplishments" : "Targets")}-Draft.docx", reference);
+                message = "IPCR draft saved and editable Word report generated.";
+            }
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+    private void ShowError(Exception ex)
+    {
+        error = true;
+        if (ex is UnauthorizedAccessException) { workspace = null; edits.Clear(); customs.Clear(); message = "This faculty report is not available to your account."; }
+        else if (ex is InvalidOperationException) message = ex.Message;
+        else { Logger.LogError(ex, "Faculty performance review operation failed"); message = "Could not complete the operation. Reload and try again."; }
+    }
+}

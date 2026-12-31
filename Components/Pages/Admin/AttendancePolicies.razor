@@ -1,0 +1,818 @@
+@page "/admin/attendance-policies"
+@rendermode @(Microsoft.AspNetCore.Components.Web.RenderMode.InteractiveServer)
+
+@using System
+@using System.Collections.Generic
+@using System.Linq
+@using System.Security.Claims
+@using System.Threading.Tasks
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+
+@attribute [Authorize(Roles = "Admin")]
+
+@inject AttendancePolicyService PolicyService
+@inject AuthenticationStateProvider AuthState
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Attendance Policies | STRIDE</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+        <h3 class="mb-1">Attendance Policies</h3>
+        <p class="text-muted mb-0">Manage institutional attendance rules and assign approved policy versions to classes.</p>
+    </div>
+    <button type="button" class="btn btn-outline-secondary"
+            disabled="@(busy || confirmation is not null)"
+            @onclick="RefreshAsync">
+        Refresh
+    </button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(success))
+{
+    <div class="alert alert-success" role="status">@success</div>
+}
+@if (!string.IsNullOrWhiteSpace(error))
+{
+    <div class="alert alert-danger" role="alert">@error</div>
+}
+
+@if (!hasLoaded && busy)
+{
+    <p>Loading attendance policies...</p>
+}
+else if (hasLoaded)
+{
+    <div class="card mb-4" id="policy-editor">
+        <div class="card-header fw-bold">
+            @(editingId.HasValue ? "Edit Draft Policy" : "Create Attendance Policy")
+        </div>
+        <div class="card-body">
+            <EditForm Model="form" OnValidSubmit="SaveDraftAsync" FormName="attendance-policy-form">
+                <DataAnnotationsValidator />
+                <ValidationSummary class="text-danger" />
+
+                <fieldset disabled="@Locked">
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-8">
+                            <label class="form-label" for="policy-name">Policy Name</label>
+                            <InputText id="policy-name" class="form-control"
+                                       @bind-Value="form.Name" maxlength="150" />
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="policy-version">Version</label>
+                            <InputText id="policy-version" class="form-control"
+                                       @bind-Value="form.Version" maxlength="40" />
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="policy-reference">Official Policy Reference</label>
+                            <InputTextArea id="policy-reference" class="form-control" rows="2"
+                                           @bind-Value="form.PolicyReference" maxlength="1000"
+                                           placeholder="Official handbook, manual, or policy provision" />
+                        </div>
+                    </div>
+
+                    <h5 class="mt-4">Absence Rules</h5>
+                    <div class="row g-3 mb-3">
+                        <div class="col-12">
+                            <label class="form-label" for="counting-method">Counting Method</label>
+                            <InputSelect id="counting-method" class="form-select"
+                                         @bind-Value="form.CountingMethod" @bind-Value:after="CountingMethodChanged">
+                                <option value="Accumulated">Accumulated absences</option>
+                                <option value="Consecutive">Consecutive absences</option>
+                            </InputSelect>
+                            @if (form.CountingMethod == AttendanceCountingMethod.Consecutive)
+                            {
+                                <div class="form-text">
+                                    Count consecutive conducted class meetings. Cancelled meetings are skipped.
+                                    Present, late, excluded excused absences and unrecorded meetings break a verified streak.
+                                    A drop-review threshold once reached remains flagged until the underlying records are corrected.
+                                    Late conversions are tracked separately.
+                                </div>
+                            }
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="counting-basis">Counting Basis</label>
+                            <InputSelect id="counting-basis" class="form-select"
+                                         @bind-Value="form.CountingBasis"
+                                         disabled="@(form.CountingMethod == AttendanceCountingMethod.Consecutive)">
+                                <option value="0">-- Select counting basis --</option>
+                                <option value="ClassMeetings">Class meetings</option>
+                                <option value="ContactHours">Contact hours</option>
+                            </InputSelect>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="threshold-unit">Threshold Unit</label>
+                            <InputSelect id="threshold-unit" class="form-select"
+                                         @bind-Value="form.ThresholdUnit"
+                                         disabled="@(form.CountingMethod == AttendanceCountingMethod.Consecutive)">
+                                <option value="0">-- Select threshold unit --</option>
+                                <option value="Count">Absolute count</option>
+                                <option value="PercentageOfScheduled">Percentage of total scheduled meetings or hours</option>
+                            </InputSelect>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="absence-warning">Absence Warning Threshold</label>
+                            <InputNumber id="absence-warning" class="form-control" step="0.01"
+                                         @bind-Value="form.AbsenceWarningThreshold" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="absence-drop">Absence Drop-Review Threshold</label>
+                            <InputNumber id="absence-drop" class="form-control" step="0.01"
+                                         @bind-Value="form.AbsenceDropReviewThreshold" />
+                        </div>
+                        <div class="col-12">
+                            <div class="form-check">
+                                <InputCheckbox id="drop-exceeded" class="form-check-input"
+                                               @bind-Value="form.DropReviewWhenExceeded" />
+                                <label class="form-check-label" for="drop-exceeded">
+                                    Require the drop-review threshold to be exceeded.
+                                </label>
+                            </div>
+                            <div class="form-text">
+                                Leave unchecked to trigger drop review upon reaching or exceeding the threshold.
+                                This setting applies to absence and late-arrival drop-review thresholds.
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="excused-absences">Excused Absences</label>
+                            <InputSelect id="excused-absences" class="form-select"
+                                         @bind-Value="form.ExcusedAbsences">
+                                <option value="0">-- Select treatment --</option>
+                                <option value="Exclude">Exclude from counted absences</option>
+                                <option value="CountAsAbsence">Include in counted absences</option>
+                            </InputSelect>
+                        </div>
+                    </div>
+
+                    <h5 class="mt-4">Late-Arrival Rules</h5>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label" for="late-conversion">Late Arrivals per Conversion</label>
+                            <InputNumber id="late-conversion" class="form-control"
+                                         @bind-Value="form.LateArrivalsPerAbsence" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="absence-units">Equivalent Absence Units per Conversion</label>
+                            <InputNumber id="absence-units" class="form-control" step="0.01"
+                                         @bind-Value="form.AbsenceUnitsPerLateGroup" />
+                        </div>
+                        <div class="col-12 form-text mt-1">
+                            Enter both values to convert accumulated late arrivals into missed meetings or hours.
+                            Leave both blank if the official policy has no conversion rule.
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="late-warning">Late-Arrival Warning Threshold (optional)</label>
+                            <InputNumber id="late-warning" class="form-control"
+                                         @bind-Value="form.LateWarningThreshold" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="late-drop">Late-Arrival Drop-Review Threshold (optional)</label>
+                            <InputNumber id="late-drop" class="form-control"
+                                         @bind-Value="form.LateDropReviewThreshold" />
+                        </div>
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-2 mt-4">
+                        <button type="submit" class="btn btn-primary">
+                            @(editingId.HasValue ? "Save Draft Changes" : "Save Draft")
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary"
+                                @onclick="ResetEditor">
+                            Clear
+                        </button>
+                    </div>
+                </fieldset>
+            </EditForm>
+        </div>
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-header fw-bold">Registered Policies (@data.Policies.Count)</div>
+        @if (data.Policies.Count == 0)
+        {
+            <div class="card-body text-muted">No attendance policies have been registered.</div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-bordered table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Policy / Version</th>
+                            <th>Absence Rules</th>
+                            <th>Late-Arrival Rules</th>
+                            <th>Excused Absences</th>
+                            <th>Classes</th>
+                            <th>Status</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in data.Policies)
+                        {
+                            var p = row.Policy;
+                            <tr @key="p.Id">
+                                <td>
+                                    <strong>@p.Name</strong>
+                                    <div>@p.Version</div>
+                                    <small class="text-muted">@p.PolicyReference</small>
+                                </td>
+                                <td>
+                                    <div class="fw-semibold">@(p.CountingMethod == AttendanceCountingMethod.Consecutive ? "Consecutive" : "Accumulated")</div>
+                                    <div>Warning: @FormatThreshold(p, p.AbsenceWarningThreshold)</div>
+                                    <div>Drop review: @FormatThreshold(p, p.AbsenceDropReviewThreshold)</div>
+                                    <small class="text-muted">
+                                        @(p.DropReviewWhenExceeded ? "Exceeds threshold" : "At or above threshold")
+                                    </small>
+                                </td>
+                                <td>
+                                    @if (p.LateArrivalsPerAbsence.HasValue && p.AbsenceUnitsPerLateGroup.HasValue)
+                                    {
+                                        <div>@p.LateArrivalsPerAbsence lates = @p.AbsenceUnitsPerLateGroup.Value.ToString("0.##") @(p.CountingBasis == AttendanceCountingBasis.ContactHours ? "hours" : "meetings")</div>
+                                    }
+                                    else
+                                    {
+                                        <div>No conversion</div>
+                                    }
+                                    @if (p.LateWarningThreshold.HasValue)
+                                    {
+                                        <small class="d-block">Warning: @p.LateWarningThreshold lates</small>
+                                    }
+                                    @if (p.LateDropReviewThreshold.HasValue)
+                                    {
+                                        <small class="d-block">Drop review: @p.LateDropReviewThreshold lates</small>
+                                    }
+                                </td>
+                                <td>@(p.ExcusedAbsences == ExcusedAbsenceTreatment.Exclude ? "Excluded" : "Counted")</td>
+                                <td>@row.AssignedClassCount</td>
+                                <td>
+                                    @if (row.IsDraft)
+                                    {
+                                        <span class="badge bg-secondary">Draft</span>
+                                    }
+                                    else if (row.IsActive)
+                                    {
+                                        <span class="badge bg-success">Published</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-dark">Retired</span>
+                                    }
+                                </td>
+                                <td>
+                                    <div class="d-flex flex-wrap gap-2">
+                                        @if (row.IsDraft)
+                                        {
+                                            <button type="button" class="btn btn-sm btn-outline-primary"
+                                                    disabled="@Locked" @onclick="() => EditDraft(row)">
+                                                Edit
+                                            </button>
+                                            <button type="button" class="btn btn-sm btn-success"
+                                                    title="Save draft changes before publishing"
+                                                    disabled="@(Locked || editingId == p.Id)"
+                                                    @onclick="() => RequestPublish(row)">
+                                                Publish
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="btn btn-sm btn-outline-primary"
+                                                    disabled="@Locked" @onclick="() => CreateNewVersion(row)">
+                                                New Version
+                                            </button>
+                                            if (row.IsActive)
+                                            {
+                                                <button type="button" class="btn btn-sm btn-outline-danger"
+                                                        disabled="@Locked" @onclick="() => RequestRetire(row)">
+                                                    Retire
+                                                </button>
+                                            }
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-header fw-bold">Assign Attendance Policy to Class Offering</div>
+        <div class="card-body">
+            @if (!ActivePolicies.Any())
+            {
+                <div class="alert alert-info mb-0">Publish an attendance policy before assigning it to a class offering.</div>
+            }
+            else if (!UnassignedClasses.Any())
+            {
+                <p class="text-muted mb-0">No unassigned class offerings are available.</p>
+            }
+            else
+            {
+                <fieldset disabled="@Locked">
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label" for="assigned-policy">Published Policy</label>
+                            <select id="assigned-policy" class="form-select" @bind="selectedPolicyId">
+                                <option value="0">-- Select published policy --</option>
+                                @foreach (var row in ActivePolicies)
+                                {
+                                    <option value="@row.Policy.Id">@row.Policy.Name — @row.Policy.Version</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="class-search">Find Class Offering</label>
+                            <input id="class-search" class="form-control" placeholder="Subject, section, teacher, school year or term"
+                                   value="@classSearch" @oninput="OnClassSearchChanged" />
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="assigned-class">Class Offering</label>
+                            <select id="assigned-class" class="form-select" @bind="selectedClassId">
+                                <option value="0">-- Select class offering --</option>
+                                @foreach (var c in FilteredClasses)
+                                {
+                                    <option value="@c.Id">@ClassCaption(c)</option>
+                                }
+                            </select>
+                            @if (!FilteredClasses.Any())
+                            {
+                                <div class="form-text">No unassigned classes match your search.</div>
+                            }
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-primary mt-3"
+                            disabled="@(selectedPolicyId <= 0 || selectedClassId <= 0)"
+                            @onclick="RequestAssign">
+                        Assign Policy
+                    </button>
+                </fieldset>
+            }
+        </div>
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-header fw-bold">Revise Assigned Policy Version</div>
+        <div class="card-body">
+            <p class="text-muted">Apply a new published version of the same policy to an existing class. Attendance records stay intact. All saved attendance will be evaluated against the new version, and the previous assignment is retained in history.</p>
+            @if (!data.Assignments.Any())
+            {
+                <p class="text-muted mb-0">No assigned classes are available.</p>
+            }
+            else
+            {
+                <fieldset disabled="@Locked">
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label" for="revision-class">Existing class offering</label>
+                            <select id="revision-class" class="form-select" @bind="revisionClassId" @bind:after="RevisionClassChanged">
+                                <option value="0">-- Select assigned class --</option>
+                                @foreach (var a in data.Assignments)
+                                {
+                                    <option value="@a.ClassOfferingId">@FindClassCaption(a.ClassOfferingId) — @a.PolicyVersion</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="revision-policy">Replacement version</label>
+                            <select id="revision-policy" class="form-select" @bind="revisionPolicyId" disabled="@(revisionClassId <= 0)">
+                                <option value="0">-- Select new published version --</option>
+                                @foreach (var row in RevisionPolicies)
+                                {
+                                    <option value="@row.Policy.Id">@row.Policy.Name — @row.Policy.Version</option>
+                                }
+                            </select>
+                            @if (revisionClassId > 0 && !RevisionPolicies.Any())
+                            {
+                                <div class="form-text">Create and publish a different version of this same policy first.</div>
+                            }
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="revision-reason">Reason for revision</label>
+                            <input id="revision-reason" class="form-control" maxlength="1000" @bind="revisionReason" @bind:event="oninput"
+                                   placeholder="e.g. Correct counting method to consecutive absences" />
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-primary mt-3"
+                            disabled="@(revisionClassId <= 0 || revisionPolicyId <= 0 || string.IsNullOrWhiteSpace(revisionReason))"
+                            @onclick="RequestRevision">
+                        Revise Assigned Version
+                    </button>
+                </fieldset>
+            }
+        </div>
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-header fw-bold">Class Policy Assignments (@data.Assignments.Count)</div>
+        @if (data.Assignments.Count == 0)
+        {
+            <div class="card-body text-muted">No class offerings have assigned attendance policies.</div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-bordered align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Class Offering</th>
+                            <th>Policy / Version</th>
+                            <th>Assigned By</th>
+                            <th>Assigned At (UTC)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var a in data.Assignments)
+                        {
+                            <tr @key="a.ClassOfferingId">
+                                <td>@FindClassCaption(a.ClassOfferingId)</td>
+                                <td>@a.PolicyName — @a.PolicyVersion</td>
+                                <td>@a.AssignedBy</td>
+                                <td>@a.AssignedAtUtc.ToString("yyyy-MM-dd HH:mm")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+
+    @if (data.PolicyChanges.Count > 0)
+    {
+        <div class="card mb-4">
+            <div class="card-header fw-bold">Policy Assignment Revision History (@data.PolicyChanges.Count)</div>
+            <div class="table-responsive">
+                <table class="table table-bordered align-middle mb-0">
+                    <thead class="table-light"><tr><th>Class</th><th>Previous assignment (UTC)</th><th>New assignment (UTC)</th><th>Reason</th></tr></thead>
+                    <tbody>
+                        @foreach (var h in data.PolicyChanges)
+                        {
+                            <tr @key="h.Id">
+                                <td>@FindClassCaption(h.ClassOfferingId)</td>
+                                <td>@h.PreviousPolicyName — @h.PreviousVersion<div class="small text-muted">@h.PreviousAssignedBy · @h.PreviousAssignedAtUtc.ToString("yyyy-MM-dd HH:mm")</div></td>
+                                <td>@h.NewPolicyName — @h.NewVersion<div class="small text-muted">@h.ChangedBy · @h.ChangedAtUtc.ToString("yyyy-MM-dd HH:mm")</div></td>
+                                <td>@h.Reason</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+}
+
+@if (confirmation is not null)
+{
+    <div class="modal d-block" role="dialog" aria-modal="true"
+         aria-labelledby="confirm-attendance-title" tabindex="-1"
+         style="background: rgba(0,0,0,.45);">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="confirm-attendance-title">Confirm Action</h5>
+                </div>
+                <div class="modal-body">@confirmation.Message</div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary"
+                            @onclick="CancelConfirmation">
+                        Cancel
+                    </button>
+                    <button type="button" class="btn btn-primary"
+                            disabled="@busy" @onclick="ConfirmAsync">
+                        Confirm
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private AttendancePolicyService.PolicyForm form = new();
+    private int? editingId;
+    private int selectedPolicyId;
+    private int selectedClassId;
+    private string classSearch = string.Empty;
+    private int revisionClassId, revisionPolicyId;
+    private string revisionReason = string.Empty;
+
+    private bool busy;
+    private bool hasLoaded;
+    private string? success;
+    private string? error;
+
+    private AttendancePolicyService.ManagementData data = new(
+        Array.Empty<AttendancePolicyService.PolicyRow>(),
+        Array.Empty<AttendancePolicyService.ClassOption>(),
+        Array.Empty<AttendancePolicyService.AssignmentRow>(),
+        Array.Empty<AttendancePolicyService.PolicyChangeRow>());
+
+    private enum ChangeKind { Publish, Retire, Assign, Revise }
+
+    private sealed record Confirmation(
+        ChangeKind Kind, int PolicyId, int ClassId, string Message,
+        int ExpectedPolicyId = 0, DateTime ExpectedAssignedAtUtc = default, string? Reason = null);
+
+    private Confirmation? confirmation;
+
+    private bool Locked => busy || confirmation is not null || !hasLoaded;
+
+    private IEnumerable<AttendancePolicyService.PolicyRow> ActivePolicies =>
+        data.Policies.Where(p => p.IsActive);
+
+    private AttendancePolicyService.AssignmentRow? RevisionAssignment =>
+        data.Assignments.FirstOrDefault(a => a.ClassOfferingId == revisionClassId);
+
+    private IEnumerable<AttendancePolicyService.PolicyRow> RevisionPolicies =>
+        RevisionAssignment is { } a ? ActivePolicies.Where(p =>
+            p.Policy.Id != a.AttendancePolicyId &&
+            string.Equals(p.Policy.Name, a.PolicyName, StringComparison.OrdinalIgnoreCase))
+            : Enumerable.Empty<AttendancePolicyService.PolicyRow>();
+
+    private void CountingMethodChanged()
+    {
+        if (form.CountingMethod == AttendanceCountingMethod.Consecutive)
+        {
+            form.CountingBasis = AttendanceCountingBasis.ClassMeetings;
+            form.ThresholdUnit = AttendanceThresholdUnit.Count;
+        }
+    }
+
+    private void RevisionClassChanged()
+    {
+        revisionPolicyId = 0;
+        revisionReason = string.Empty;
+    }
+
+    private IEnumerable<AttendancePolicyService.ClassOption> UnassignedClasses
+    {
+        get
+        {
+            var assignedIds = data.Assignments.Select(a => a.ClassOfferingId).ToHashSet();
+            return data.Classes.Where(c => !assignedIds.Contains(c.Id));
+        }
+    }
+
+    private IEnumerable<AttendancePolicyService.ClassOption> FilteredClasses =>
+        UnassignedClasses.Where(c => string.IsNullOrWhiteSpace(classSearch) ||
+            ClassCaption(c).Contains(classSearch.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override Task OnInitializedAsync() => RefreshAsync();
+
+    private async Task<ClaimsPrincipal> GetActorAsync() =>
+        (await AuthState.GetAuthenticationStateAsync()).User;
+
+    private async Task LoadDataAsync(ClaimsPrincipal actor)
+    {
+        data = await PolicyService.GetManagementDataAsync(actor);
+        hasLoaded = true;
+
+        if (!ActivePolicies.Any(p => p.Policy.Id == selectedPolicyId))
+            selectedPolicyId = 0;
+
+        if (!FilteredClasses.Any(c => c.Id == selectedClassId))
+            selectedClassId = 0;
+        if (RevisionAssignment is null)
+            revisionClassId = 0;
+        if (!RevisionPolicies.Any(p => p.Policy.Id == revisionPolicyId))
+            revisionPolicyId = 0;
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (busy || confirmation is not null)
+            return;
+
+        busy = true;
+        error = null;
+
+        try
+        {
+            await LoadDataAsync(await GetActorAsync());
+        }
+        catch (Exception ex)
+        {
+            hasLoaded = false;
+            ReportError(ex);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SaveDraftAsync()
+    {
+        if (Locked)
+            return;
+
+        await RunAsync(async actor =>
+        {
+            await PolicyService.SaveDraftAsync(actor, editingId, form);
+            ResetEditor();
+        }, "Attendance policy draft saved.");
+    }
+
+    private void EditDraft(AttendancePolicyService.PolicyRow row)
+    {
+        if (Locked || !row.IsDraft)
+            return;
+
+        editingId = row.Policy.Id;
+        form = AttendancePolicyService.PolicyForm.From(row.Policy);
+        success = "Draft selected for editing in the policy form above.";
+        error = null;
+    }
+
+    private void CreateNewVersion(AttendancePolicyService.PolicyRow row)
+    {
+        if (Locked)
+            return;
+
+        editingId = null;
+        form = AttendancePolicyService.PolicyForm.From(row.Policy);
+        form.Version = string.Empty;
+        success = "Policy copied to a new draft. Enter a new version and verify the rules.";
+        error = null;
+    }
+
+    private void ResetEditor()
+    {
+        editingId = null;
+        form = new AttendancePolicyService.PolicyForm();
+    }
+
+    private void OnClassSearchChanged(ChangeEventArgs e)
+    {
+        classSearch = e.Value?.ToString() ?? string.Empty;
+        selectedClassId = 0;
+    }
+
+    private void RequestPublish(AttendancePolicyService.PolicyRow row)
+    {
+        if (Locked || !row.IsDraft || editingId == row.Policy.Id)
+            return;
+
+        confirmation = new Confirmation(ChangeKind.Publish, row.Policy.Id, 0,
+            $"Publish {row.Policy.Name} ({row.Policy.Version})? Once published, its rules cannot be changed.");
+    }
+
+    private void RequestRetire(AttendancePolicyService.PolicyRow row)
+    {
+        if (Locked || !row.IsActive)
+            return;
+
+        confirmation = new Confirmation(ChangeKind.Retire, row.Policy.Id, 0,
+            $"Retire {row.Policy.Name} ({row.Policy.Version})? Existing assigned classes retain this policy, but new assignments will be unavailable.");
+    }
+
+    private void RequestAssign()
+    {
+        if (Locked)
+            return;
+
+        var p = ActivePolicies.FirstOrDefault(x => x.Policy.Id == selectedPolicyId);
+        var c = FilteredClasses.FirstOrDefault(x => x.Id == selectedClassId);
+
+        if (p is null || c is null)
+            return;
+
+        confirmation = new Confirmation(ChangeKind.Assign, p.Policy.Id, c.Id,
+            $"Assign {p.Policy.Name} ({p.Policy.Version}) to {ClassCaption(c)}? This class will retain the assigned version.");
+    }
+
+    private void RequestRevision()
+    {
+        if (Locked || string.IsNullOrWhiteSpace(revisionReason)) return;
+        var a = RevisionAssignment;
+        var p = RevisionPolicies.FirstOrDefault(x => x.Policy.Id == revisionPolicyId);
+        if (a is null || p is null) return;
+        confirmation = new Confirmation(ChangeKind.Revise, p.Policy.Id, a.ClassOfferingId,
+            $"Revise {FindClassCaption(a.ClassOfferingId)} from {a.PolicyVersion} to {p.Policy.Version}? Existing attendance records will remain, but alerts for the entire class history will be recalculated. The previous policy assignment will be retained in history.",
+            a.AttendancePolicyId, a.AssignedAtUtc, revisionReason.Trim());
+    }
+
+    private void CancelConfirmation() => confirmation = null;
+
+    private async Task ConfirmAsync()
+    {
+        if (busy || confirmation is null)
+            return;
+
+        var change = confirmation;
+        confirmation = null;
+
+        switch (change.Kind)
+        {
+            case ChangeKind.Publish:
+                await RunAsync(async actor =>
+                {
+                    await PolicyService.PublishAsync(actor, change.PolicyId);
+                }, "Attendance policy published.");
+                break;
+
+            case ChangeKind.Retire:
+                await RunAsync(async actor =>
+                {
+                    await PolicyService.RetireAsync(actor, change.PolicyId);
+                }, "Attendance policy retired. Existing class assignments are unchanged.");
+                break;
+
+            case ChangeKind.Assign:
+                await RunAsync(async actor =>
+                {
+                    await PolicyService.AssignAsync(actor, change.ClassId, change.PolicyId);
+                    selectedClassId = 0;
+                }, "Attendance policy assigned to the class offering.");
+                break;
+
+            case ChangeKind.Revise:
+                await RunAsync(async actor =>
+                {
+                    await PolicyService.ChangeAssignedVersionAsync(actor, change.ClassId, change.PolicyId,
+                        change.ExpectedPolicyId, change.ExpectedAssignedAtUtc, change.Reason ?? "");
+                    revisionClassId = revisionPolicyId = 0;
+                    revisionReason = string.Empty;
+                }, "The revised policy is active. Attendance records were preserved and monitoring now uses the new version.");
+                break;
+        }
+    }
+
+    private async Task RunAsync(Func<ClaimsPrincipal, Task> action, string message)
+    {
+        if (Locked)
+            return;
+
+        busy = true;
+        success = null;
+        error = null;
+
+        try
+        {
+            var actor = await GetActorAsync();
+            await action(actor);
+            success = message;
+
+            try
+            {
+                await LoadDataAsync(actor);
+            }
+            catch (Exception ex)
+            {
+                hasLoaded = false;
+                LoggerFactory.CreateLogger("AttendancePolicies").LogError(ex, "Attendance policy refresh failed.");
+                error = "The change was saved, but the page could not reload. Click Refresh.";
+            }
+        }
+        catch (Exception ex)
+        {
+            ReportError(ex);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void ReportError(Exception ex)
+    {
+        if (ex is UnauthorizedAccessException)
+        {
+            error = "Administrator authorization is required. Sign in again if necessary.";
+        }
+        else if (ex is InvalidOperationException)
+        {
+            error = ex.Message;
+        }
+        else
+        {
+            LoggerFactory.CreateLogger("AttendancePolicies").LogError(ex, "Attendance policy operation failed.");
+            error = "The operation could not be completed. Refresh the page and try again.";
+        }
+    }
+
+    private static string ClassCaption(AttendancePolicyService.ClassOption c) =>
+        $"{c.SubjectCode} — {c.SubjectTitle} | {c.Section} | {c.SchoolYear}, {c.Term} | {c.TeacherName}";
+
+    private string FindClassCaption(int id)
+    {
+        var c = data.Classes.FirstOrDefault(x => x.Id == id);
+        return c is null ? $"Class #{id}" : ClassCaption(c);
+    }
+
+    private static string FormatThreshold(AttendancePolicy p, decimal value) =>
+        value.ToString("0.##") +
+        (p.ThresholdUnit == AttendanceThresholdUnit.PercentageOfScheduled
+            ? "% of scheduled " + (p.CountingBasis == AttendanceCountingBasis.ContactHours ? "hours" : "meetings")
+            : p.CountingBasis == AttendanceCountingBasis.ContactHours ? " hours" : " meetings");
+}

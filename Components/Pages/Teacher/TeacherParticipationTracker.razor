@@ -1,0 +1,422 @@
+@page "/teacher/classofferings/{Id:int}/participation"
+@rendermode InteractiveServer
+
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILogger<TeacherParticipationTracker> Logger
+
+<PageTitle>Participation Tracker | STRIDE</PageTitle>
+
+<h3 class="mb-2">Participation Tracker</h3>
+<div class="d-flex flex-wrap gap-2 mb-3">
+    <a href="/teacher/classofferings" class="btn btn-outline-secondary">Back to My Class Offerings</a>
+    <a href="@($"/teacher/classofferings/{Id}/attendance")" class="btn btn-outline-success">Manage Attendance</a>
+    <button type="button" class="btn btn-outline-secondary" disabled="@(loading || busy)" @onclick="RefreshAsync">Refresh</button>
+</div>
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")" role="status">@message</div>
+    @if (!isError)
+    {
+        <TeacherClassBackupPrompt ClassId="@Id" />
+    }
+}
+@if (loading)
+{
+    <p>Loading participation records...</p>
+}
+else if (data is not null)
+{
+    <p class="mb-1"><strong>@data.Offering.SubjectCode</strong> — @data.Offering.SubjectTitle</p>
+    <p class="text-muted">@data.Offering.CourseYearSection · @data.Offering.Term / @data.Offering.SchoolYear</p>
+    <p class="small text-muted">Record individual oral, written and other equivalent learning opportunities. Counts help distribute opportunities fairly; they never assign a grade or change an approved rubric.</p>
+
+    @if (!data.RecitationEnabled)
+    {
+        <div class="alert alert-warning">An active approved grading configuration with Recitation enabled is required to record or correct opportunities.</div>
+    }
+    @if (data.ConductedMeetings.Count == 0)
+    {
+        <div class="alert alert-info">No conducted class meetings yet. Register a meeting in Manage Attendance and mark it Conducted before recording participation. Cancelled meetings are excluded.</div>
+    }
+
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Offered</div><h4 class="mb-0">@classSummary.Offered</h4></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Completed</div><h4 class="text-success mb-0">@classSummary.Completed</h4></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Pending</div><h4 class="mb-0">@classSummary.Pending</h4></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">No recorded opportunities</div><h4 class="mb-0">@(studentRows.Count(s => s.Summary.Offered == 0))</h4></div></div></div>
+    </div>
+
+    @if (data.RecitationEnabled && data.ConductedMeetings.Count > 0 && data.Students.Count > 0)
+    {
+        <section class="card mb-3">
+            <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <strong>@(editingEventId.HasValue ? "Revise Participation Record" : "Record Participation Opportunity")</strong>
+                @if (!editingEventId.HasValue)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="SuggestNext">Suggest Next Student</button>
+                }
+            </div>
+            <div class="card-body">
+                @if (!string.IsNullOrWhiteSpace(suggestion))
+                {
+                    <div class="alert alert-info py-2">@suggestion</div>
+                }
+                <div class="row g-3">
+                    <div class="col-lg-6">
+                        <label class="form-label" for="participation-meeting">Conducted class meeting (PH time)</label>
+                        <select id="participation-meeting" class="form-select" @bind="meetingId" disabled="@(busy || editingEventId.HasValue)">
+                            <option value="0">Select meeting</option>
+                            @foreach (var meeting in data.ConductedMeetings)
+                            {
+                                <option value="@meeting.Id">@MeetingText(meeting.Id)</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-lg-6">
+                        <label class="form-label" for="participation-student">Student</label>
+                        <select id="participation-student" class="form-select" @bind="enrollmentId" disabled="@(busy || editingEventId.HasValue)">
+                            <option value="0">Select student</option>
+                            @foreach (var student in studentRows)
+                            {
+                                <option value="@student.Student.EnrollmentId">@student.Student.StudentName — @student.Summary.Offered offered</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="participation-method">Participation method</label>
+                        <select id="participation-method" class="form-select" @bind="method" disabled="@busy">
+                            @foreach (var value in Enum.GetValues<ParticipationMethod>())
+                            {
+                                <option value="@value">@ParticipationMonitoringRules.MethodLabel(value)</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="participation-outcome">Status</label>
+                        <select id="participation-outcome" class="form-select" @bind="outcome" disabled="@busy">
+                            @foreach (var value in Enum.GetValues<ParticipationOutcome>().Where(v => v != ParticipationOutcome.Voided || editingEventId.HasValue))
+                            {
+                                <option value="@value">@ParticipationMonitoringRules.OutcomeLabel(value)</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="participation-topic">Question / activity or topic</label>
+                        <input id="participation-topic" class="form-control" maxlength="150" @bind="topic" disabled="@busy" placeholder="e.g. Explain the relationship between line and phase voltage" />
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="participation-feedback">Feedback visible to this student (optional)</label>
+                        <textarea id="participation-feedback" class="form-control" maxlength="500" rows="2" @bind="feedback" disabled="@busy"></textarea>
+                    </div>
+                    @if (editingEventId.HasValue)
+                    {
+                        <div class="col-12">
+                            <label class="form-label" for="participation-reason">Reason for update / correction (required; teacher audit only)</label>
+                            <textarea id="participation-reason" class="form-control" maxlength="500" rows="2" @bind="changeReason" disabled="@busy"></textarea>
+                            <div class="form-text">To correct the student or meeting, void the incorrect record and create a new one. Previous revisions are retained.</div>
+                        </div>
+                    }
+                </div>
+                <div class="d-flex flex-wrap gap-2 mt-3">
+                    <button type="button" class="btn btn-primary" disabled="@(busy || !CanSave)" @onclick="SaveAsync">@(editingEventId.HasValue ? "Save Update" : "Save Opportunity")</button>
+                    <button type="button" class="btn btn-outline-secondary" disabled="@busy" @onclick="ClearForm">@(editingEventId.HasValue ? "Cancel Update" : "Clear")</button>
+                </div>
+            </div>
+        </section>
+    }
+
+    <section class="card mb-3">
+        <div class="card-header"><strong>Student Opportunity Monitor</strong></div>
+        <div class="table-responsive">
+            <table class="table table-striped align-middle mb-0">
+                <thead><tr><th>Student</th><th class="text-end">Offered</th><th class="text-end">Completed</th><th class="text-end">Pending</th><th class="text-end">Declined</th><th>Recommendation</th><th>Action</th></tr></thead>
+                <tbody>
+                    @foreach (var row in studentRows)
+                    {
+                        <tr @key="row.Student.EnrollmentId">
+                            <td><strong>@row.Student.StudentName</strong><div class="small text-muted">@row.Student.StudentNo</div></td>
+                            <td class="text-end">@row.Summary.Offered</td>
+                            <td class="text-end">@row.Summary.Completed</td>
+                            <td class="text-end">@row.Summary.Pending</td>
+                            <td class="text-end">@row.Summary.Declined</td>
+                            <td>
+                                @if (row.Summary.Offered == 0)
+                                {
+                                    <span class="badge bg-warning text-dark">Offer opportunity</span>
+                                }
+                                else if (row.Summary.Pending > 0)
+                                {
+                                    <span class="badge bg-info text-dark">Follow up</span>
+                                }
+                                else if (studentRows.Count > 0 && row.Summary.Offered == studentRows[0].Summary.Offered)
+                                {
+                                    <span class="badge bg-light text-dark">Prioritize next</span>
+                                }
+                                else
+                                {
+                                    <span class="text-muted small">Recorded</span>
+                                }
+                            </td>
+                            <td><button type="button" class="btn btn-sm btn-outline-primary" disabled="@(busy || editingEventId.HasValue || !data.RecitationEnabled || data.ConductedMeetings.Count == 0)" @onclick="() => SelectStudent(row.Student.EnrollmentId)">Select</button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (studentRows.Count == 0)
+        {
+            <div class="p-3 text-muted">Add students to your roster first.</div>
+        }
+        <div class="card-footer small text-muted">Priorities use the fewest non-voided opportunities offered, then the oldest last opportunity and alphabetical name. Pending and declined offers remain recorded. Suggestions do not create records on their own.</div>
+    </section>
+
+    <section class="card mb-3">
+        <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <strong>Participation History</strong>
+            <select class="form-select form-select-sm w-auto" aria-label="Filter participation history by student" @bind="historyEnrollmentId" disabled="@busy">
+                <option value="0">All students</option>
+                @foreach (var student in data.Students)
+                {
+                    <option value="@student.EnrollmentId">@student.StudentName</option>
+                }
+            </select>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-striped align-middle mb-0">
+                <thead><tr><th>Meeting / student</th><th>Method and topic</th><th>Status</th><th>Feedback / history</th><th>Action</th></tr></thead>
+                <tbody>
+                    @foreach (var item in latest.Where(e => historyEnrollmentId == 0 || e.EnrollmentId == historyEnrollmentId))
+                    {
+                        <tr @key="item.OpportunityKey">
+                            <td><strong>@StudentName(item.EnrollmentId)</strong><div class="small text-muted">@MeetingText(item.AttendanceMeetingId)</div></td>
+                            <td>@ParticipationMonitoringRules.MethodLabel(item.Method)<div class="small text-break">@item.Topic</div></td>
+                            <td><span class="badge @OutcomeClass(item.Outcome)">@ParticipationMonitoringRules.OutcomeLabel(item.Outcome)</span></td>
+                            <td>
+                                @if (!string.IsNullOrWhiteSpace(item.StudentFeedback))
+                                {
+                                    <div class="small text-break">@item.StudentFeedback</div>
+                                }
+                                <details class="small">
+                                    <summary>Revision @item.Revision</summary>
+                                    @foreach (var revision in data.History.Where(e => e.OpportunityKey == item.OpportunityKey).OrderBy(e => e.Revision))
+                                    {
+                                        <div class="border-top pt-1 mt-1 text-break">
+                                            @ParticipationMonitoringRules.OutcomeLabel(revision.Outcome) · @ParticipationMonitoringRules.MethodLabel(revision.Method)
+                                            <div>@revision.Topic</div>
+                                            @if (!string.IsNullOrWhiteSpace(revision.StudentFeedback))
+                                            {
+                                                <div>Feedback: @revision.StudentFeedback</div>
+                                            }
+                                            <div>@(revision.RecordedAtUtc.AddHours(8).ToString("yyyy-MM-dd hh:mm tt")) (PH)</div>
+                                            @if (!string.IsNullOrWhiteSpace(revision.ChangeReason))
+                                            {
+                                                <div>Reason: @revision.ChangeReason</div>
+                                            }
+                                        </div>
+                                    }
+                                </details>
+                            </td>
+                            <td>
+                                @if (data.RecitationEnabled && item.Outcome != ParticipationOutcome.Voided)
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(busy || editingEventId.HasValue)" @onclick="() => StartEdit(item)">Update</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (!latest.Any(e => historyEnrollmentId == 0 || e.EnrollmentId == historyEnrollmentId))
+        {
+            <div class="p-3 text-muted">No participation opportunities recorded for this selection.</div>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private int loadedClassId;
+    private int generation;
+    private bool loading = true, busy, isError;
+    private string? message, suggestion;
+    private TeacherAssessmentService.ParticipationPageData? data;
+    private List<ParticipationOpportunityEvent> latest = new();
+    private List<StudentRow> studentRows = new();
+    private ParticipationMonitoringRules.Summary classSummary = new(0, 0, 0, 0);
+    private int meetingId, enrollmentId, historyEnrollmentId;
+    private int? editingEventId;
+    private ParticipationMethod method = ParticipationMethod.OralResponse;
+    private ParticipationOutcome outcome = ParticipationOutcome.Offered;
+    private string topic = "", feedback = "", changeReason = "";
+
+    private sealed record StudentRow(TeacherAssessmentService.ParticipationStudent Student,
+        ParticipationMonitoringRules.Summary Summary, DateOnly LastOpportunity);
+
+    protected override Task OnParametersSetAsync() => RefreshAsync();
+
+    private bool CanSave => data is { RecitationEnabled: true, ActiveRevisionId: not null } &&
+        enrollmentId > 0 && meetingId > 0 && !string.IsNullOrWhiteSpace(topic) &&
+        (!editingEventId.HasValue || !string.IsNullOrWhiteSpace(changeReason));
+
+    private async Task RefreshAsync()
+    {
+        int current = ++generation;
+        int classId = Id;
+        bool newClass = loadedClassId != classId;
+        loading = true;
+        data = null;
+        studentRows.Clear();
+        latest.Clear();
+        classSummary = new(0, 0, 0, 0);
+        if (newClass)
+        {
+            meetingId = 0;
+            historyEnrollmentId = 0;
+            message = null;
+        }
+        ClearForm();
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            var loaded = await AssessmentService.GetParticipationAsync(actor, classId);
+            if (current != generation) return;
+            data = loaded;
+            loadedClassId = classId;
+            latest = ParticipationMonitoringRules.Latest(loaded.History)
+                .OrderByDescending(e => loaded.ConductedMeetings.FirstOrDefault(m => m.Id == e.AttendanceMeetingId)?.MeetingDate)
+                .ThenByDescending(e => e.Id).ToList();
+            var currentEventsByStudent = latest.Where(e => e.Outcome != ParticipationOutcome.Voided)
+                .GroupBy(e => e.EnrollmentId).ToDictionary(g => g.Key, g => g.ToList());
+            var meetingsById = loaded.ConductedMeetings.ToDictionary(m => m.Id);
+            studentRows = loaded.Students.Select(s =>
+            {
+                var records = currentEventsByStudent.GetValueOrDefault(s.EnrollmentId) ?? new List<ParticipationOpportunityEvent>();
+                var dates = records.Where(e => meetingsById.ContainsKey(e.AttendanceMeetingId))
+                    .Select(e => meetingsById[e.AttendanceMeetingId].MeetingDate);
+                return new StudentRow(s, ParticipationMonitoringRules.Compute(records), dates.DefaultIfEmpty(DateOnly.MinValue).Max());
+            }).OrderBy(r => r.Summary.Offered).ThenBy(r => r.LastOpportunity)
+                .ThenBy(r => r.Student.StudentName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.Student.StudentNo).ThenBy(r => r.Student.EnrollmentId).ToList();
+            classSummary = ParticipationMonitoringRules.Compute(latest);
+            if (!loaded.ConductedMeetings.Any(m => m.Id == meetingId))
+                meetingId = loaded.ConductedMeetings.FirstOrDefault()?.Id ?? 0;
+            if (historyEnrollmentId != 0 && !loaded.Students.Any(s => s.EnrollmentId == historyEnrollmentId))
+                historyEnrollmentId = 0;
+        }
+        catch (Exception ex)
+        {
+            if (current != generation) return;
+            data = null;
+            Logger.LogWarning(ex, "Participation tracker could not be loaded for class {ClassId}", classId);
+            message = "Could not load the participation tracker. Check your teacher access and database upgrade, then refresh.";
+            isError = true;
+        }
+        finally
+        {
+            if (current == generation) loading = false;
+        }
+    }
+
+    private void ClearForm()
+    {
+        enrollmentId = 0;
+        editingEventId = null;
+        method = ParticipationMethod.OralResponse;
+        outcome = ParticipationOutcome.Offered;
+        topic = feedback = changeReason = "";
+        suggestion = null;
+    }
+
+    private void SuggestNext()
+    {
+        if (busy || editingEventId.HasValue || studentRows.Count == 0) return;
+        var next = studentRows[0];
+        enrollmentId = next.Student.EnrollmentId;
+        historyEnrollmentId = enrollmentId;
+        suggestion = $"{next.Student.StudentName} has {next.Summary.Offered} recorded opportunity/opportunities. Confirm the actual opportunity and save only when offered.";
+    }
+
+    private void SelectStudent(int value)
+    {
+        if (busy || editingEventId.HasValue) return;
+        enrollmentId = value;
+        historyEnrollmentId = value;
+        suggestion = null;
+    }
+
+    private void StartEdit(ParticipationOpportunityEvent item)
+    {
+        if (busy || item.Outcome == ParticipationOutcome.Voided) return;
+        editingEventId = item.Id;
+        meetingId = item.AttendanceMeetingId;
+        enrollmentId = item.EnrollmentId;
+        method = item.Method;
+        outcome = item.Outcome;
+        topic = item.Topic;
+        feedback = item.StudentFeedback ?? "";
+        changeReason = "";
+        suggestion = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!CanSave || busy || loadedClassId != Id || data?.ActiveRevisionId is not int revision) return;
+        int classId = Id, current = generation;
+        var input = new TeacherAssessmentService.ParticipationInput(enrollmentId, meetingId,
+            method, outcome, topic, feedback);
+        var expected = editingEventId;
+        busy = true;
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            if (expected.HasValue)
+                await AssessmentService.ReviseParticipationAsync(actor, classId, revision, expected.Value, input, changeReason);
+            else
+                await AssessmentService.AddParticipationAsync(actor, classId, revision, input);
+            if (current != generation || Id != classId) return;
+            message = "Participation record saved. Actual grades are unchanged.";
+            isError = false;
+            historyEnrollmentId = input.EnrollmentId;
+            await RefreshAsync();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (current == generation) { message = "Teacher authorization is required. Refresh and try again."; isError = true; }
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (current == generation) { message = ex.Message; isError = true; }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Error saving participation for class {ClassId}", classId);
+            if (current == generation) { message = "Could not save the participation record. Refresh and try again."; isError = true; }
+        }
+        finally { busy = false; }
+    }
+
+    private string MeetingText(int meetingId)
+    {
+        var m = data?.ConductedMeetings.FirstOrDefault(x => x.Id == meetingId);
+        return m is null ? "Meeting requires review" : $"{m.MeetingDate:yyyy-MM-dd} · {m.StartTime:hh:mm tt}–{m.EndTime:hh:mm tt}";
+    }
+
+    private string StudentName(int id) => data?.Students.FirstOrDefault(s => s.EnrollmentId == id)?.StudentName ?? "Enrollment requires review";
+
+    private static string OutcomeClass(ParticipationOutcome value) => value switch
+    {
+        ParticipationOutcome.Completed => "bg-success",
+        ParticipationOutcome.Offered or ParticipationOutcome.MakeUpPending => "bg-warning text-dark",
+        ParticipationOutcome.Declined => "bg-secondary",
+        _ => "bg-light text-dark"
+    };
+}

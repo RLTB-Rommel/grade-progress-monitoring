@@ -1,0 +1,115 @@
+@page "/teacher/classofferings/{ClassId:int}/academic-risk/consultations/{EnrollmentId:int}"
+@rendermode InteractiveServer
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthState
+@inject ILogger<TeacherAcademicConsultations> Logger
+
+<PageTitle>Academic Consultation Log | STRIDE</PageTitle>
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <h3 class="mb-0">Academic Consultation Log</h3>
+    <a href="@($"/teacher/classofferings/{ClassId}/academic-risk")" class="btn btn-outline-secondary">Back to Academic Risk</a>
+</div>
+@if (message is not null) { <div class="alert @(isError ? "alert-warning" : "alert-success")" role="status">@message</div> }
+@if (loading) { <p role="status">Loading class consultation history...</p> }
+else if (data is not null)
+{
+    <div class="card mb-3"><div class="card-body"><strong>@data.StudentName</strong> · @data.StudentNo<div>@data.SubjectCode — @data.SubjectTitle</div></div></div>
+    <div class="card mb-3">
+        <div class="card-header fw-semibold">Record intervention</div>
+        <div class="card-body">
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label for="consult-date" class="form-label">Date of action</label>
+                    <input id="consult-date" type="date" class="form-control" @bind="occurred" @bind:format="yyyy-MM-dd" disabled="@saving" />
+                </div>
+                <div class="col-md-8">
+                    <label for="consult-action" class="form-label">Action</label>
+                    <select id="consult-action" class="form-select" @bind="action" disabled="@saving">
+                        <option value="">Select action</option>
+                        @foreach (var a in TeacherAssessmentService.ConsultationActions) { <option value="@a">@a</option> }
+                    </select>
+                </div>
+                <div class="col-12">
+                    <label for="consult-followup" class="form-label">Academic follow-up (optional)</label>
+                    <textarea id="consult-followup" class="form-control" rows="3" maxlength="500" @bind="followUp" disabled="@saving" placeholder="E.g., Review Week 01 errors and schedule a follow-up consultation."></textarea>
+                    <div class="form-text">Record only academic actions. Do not include medical, financial, private family, or unrelated personal details.</div>
+                </div>
+            </div>
+            <button class="btn btn-primary mt-3" type="button" @onclick="SaveAsync" disabled="@(saving || occurred is null || string.IsNullOrWhiteSpace(action))">Record action</button>
+        </div>
+    </div>
+    <div class="card">
+        <div class="card-header fw-semibold">Class consultation history</div>
+        @if (data.History.Count == 0) { <div class="card-body text-muted">No intervention recorded yet.</div> }
+        else
+        {
+            <div class="table-responsive"><table class="table table-striped mb-0"><thead><tr><th>Date</th><th>Action</th><th>Academic follow-up</th></tr></thead>
+                <tbody>
+                    @foreach (var row in data.History)
+                    { <tr><td>@row.OccurredOn.ToString("yyyy-MM-dd")</td><td>@row.Action</td><td class="text-break">@row.FollowUp</td></tr> }
+                </tbody>
+            </table></div>
+        }
+        <div class="card-footer small text-muted">Records are append-only. Add a follow-up to clarify or correct an earlier action.</div>
+    </div>
+}
+@code {
+    [Parameter] public int ClassId { get; set; }
+    [Parameter] public int EnrollmentId { get; set; }
+    private TeacherAssessmentService.ConsultationPageData? data;
+    private bool loading = true, saving, isError;
+    private string? message;
+    private DateOnly? occurred;
+    private string action = "", followUp = "";
+    private int loadedClass, loadedEnrollment, generation;
+
+    protected override Task OnParametersSetAsync() => LoadAsync(true);
+    private async Task LoadAsync(bool clearMessage)
+    {
+        int seq = ++generation, classId = ClassId, enrollmentId = EnrollmentId;
+        data = null; loading = true;
+        if (clearMessage) { message = null; occurred = null; action = followUp = ""; }
+        try
+        {
+            var result = await AssessmentService.ReadConsultationsAsync((await AuthState.GetAuthenticationStateAsync()).User, classId, enrollmentId);
+            if (seq == generation) { data = result; loadedClass = classId; loadedEnrollment = enrollmentId; }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Consultation lookup failed ({Type})", ex.GetType().Name);
+            if (seq == generation) { message = "Could not load authorized class consultation records."; isError = true; }
+        }
+        finally { if (seq == generation) loading = false; }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (saving || loading || data is null || occurred is null || loadedClass != ClassId || loadedEnrollment != EnrollmentId) return;
+        int seq = generation, classId = ClassId, enrollmentId = EnrollmentId;
+        saving = true; message = null;
+        try
+        {
+            await AssessmentService.AddConsultationAsync((await AuthState.GetAuthenticationStateAsync()).User,
+                classId, enrollmentId, occurred.Value, action, followUp);
+            if (seq == generation)
+            {
+                occurred = null; action = followUp = "";
+                message = "Consultation action recorded."; isError = false;
+                await LoadAsync(false);
+            }
+        }
+        catch (InvalidOperationException ex) { if (seq == generation) { message = ex.Message; isError = true; } }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Consultation save not confirmed");
+            if (seq == generation) { message = "Could not confirm the save. Reopen the log before retrying."; isError = true; data = null; }
+        }
+        finally { saving = false; }
+    }
+}

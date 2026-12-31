@@ -1,0 +1,746 @@
+@page "/admin/teachers"
+
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
+
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(Microsoft.AspNetCore.Components.Web.RenderMode.InteractiveServer)
+
+@inject IServiceScopeFactory ScopeFactory
+@inject AuthenticationStateProvider AuthState
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Teacher Management | STRIDE</PageTitle>
+
+<h3>Teacher Management</h3>
+
+<p class="text-muted">
+    Review and manage registered teacher accounts.
+</p>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        @message
+    </div>
+}
+
+
+@* ==================================================
+   TEACHER REGISTRATION SUMMARY
+   ================================================== *@
+
+<div class="row mb-4">
+
+    <div class="col-md-3 mb-3">
+
+        <div class="card border-warning">
+
+            <div class="card-body">
+
+                <h6>Pending</h6>
+
+                <h2 class="text-warning">
+                    @teachers.Count(t =>
+                        t.ApprovalStatus ==
+                        TeacherApprovalStatus.Pending)
+                </h2>
+
+            </div>
+
+        </div>
+
+    </div>
+
+    <div class="col-md-3 mb-3">
+
+        <div class="card border-success">
+
+            <div class="card-body">
+
+                <h6>Approved</h6>
+
+                <h2 class="text-success">
+                    @teachers.Count(t =>
+                        t.ApprovalStatus ==
+                        TeacherApprovalStatus.Approved)
+                </h2>
+
+            </div>
+
+        </div>
+
+    </div>
+
+    <div class="col-md-3 mb-3">
+
+        <div class="card border-danger">
+
+            <div class="card-body">
+
+                <h6>Rejected</h6>
+
+                <h2 class="text-danger">
+                    @teachers.Count(t =>
+                        t.ApprovalStatus ==
+                        TeacherApprovalStatus.Rejected)
+                </h2>
+
+            </div>
+
+        </div>
+
+    </div>
+
+    <div class="col-md-3 mb-3">
+
+        <div class="card border-secondary">
+
+            <div class="card-body">
+
+                <h6>Suspended</h6>
+
+                <h2 class="text-secondary">
+                    @teachers.Count(t =>
+                        t.ApprovalStatus ==
+                        TeacherApprovalStatus.Suspended)
+                </h2>
+
+            </div>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+@* ==================================================
+   REGISTERED TEACHERS
+   ================================================== *@
+
+<div class="card">
+
+    <div class="card-header">
+
+        <strong>
+            Registered Teachers (@teachers.Count)
+        </strong>
+
+    </div>
+
+    <div class="card-body">
+
+        @if (loading)
+        {
+            <p>Loading registered teachers...</p>
+        }
+        else if (teachers.Count == 0)
+        {
+            <p class="text-muted">
+                No teachers have registered yet.
+            </p>
+        }
+        else
+        {
+            <div class="table-responsive">
+
+                <table class="table table-bordered table-hover">
+
+                    <thead class="table-light">
+
+                        <tr>
+                            <th>#</th>
+                            <th>Teacher Name</th>
+                            <th>Email Address</th>
+                            <th>College</th>
+                            <th>Department</th>
+                            <th>Email Status</th>
+                            <th>Approval Status</th>
+                            <th>Action</th>
+                        </tr>
+
+                    </thead>
+
+                    <tbody>
+
+                        @for (int i = 0; i < teachers.Count; i++)
+                        {
+                            var teacher = teachers[i];
+
+                            <tr @key="teacher.Id">
+
+                                <td>@(i + 1)</td>
+
+                                <td>@teacher.FullName</td>
+
+                                <td>@teacher.User.Email</td>
+
+                                <td>@teacher.Department.College.Code</td>
+
+                                <td>@teacher.Department.Code</td>
+
+
+                                @* EMAIL CONFIRMATION STATUS *@
+
+                                <td>
+
+                                    @if (teacher.User.EmailConfirmed)
+                                    {
+                                        <span class="badge bg-success">
+                                            Confirmed
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-warning text-dark">
+                                            Unconfirmed
+                                        </span>
+                                    }
+
+                                </td>
+
+
+                                @* TEACHER APPROVAL STATUS *@
+
+                                <td>
+
+                                    <span class="@GetStatusClass(teacher.ApprovalStatus)">
+
+                                        @teacher.ApprovalStatus
+
+                                    </span>
+
+                                </td>
+
+
+                                @* ADMINISTRATOR ACTIONS *@
+
+                                <td>
+
+                                    @if (teacher.ApprovalStatus ==
+                                         TeacherApprovalStatus.Pending)
+                                    {
+                                        <button type="button"
+                                                class="btn btn-sm btn-success mb-1"
+                                                disabled="@(busy ||
+                                                    !teacher.Department.IsActive ||
+                                                    !teacher.Department.College.IsActive)"
+                            @onclick="() => ChangeStatusAsync(
+                                teacher.Id,
+                                TeacherApprovalStatus.Approved)">
+
+Approve
+
+</button>
+
+                    <button type="button"
+                            class="btn btn-sm btn-outline-danger mb-1"
+                            disabled="@busy"
+                            @onclick="() => ChangeStatusAsync(
+                                teacher.Id,
+                                TeacherApprovalStatus.Rejected)">
+
+Reject
+
+</button>
+                }
+
+                                    else if (teacher.ApprovalStatus ==
+                                             TeacherApprovalStatus.Approved)
+                {
+                    <button type="button"
+                            class="btn btn-sm btn-warning"
+                            disabled="@busy"
+                            @onclick="() => ChangeStatusAsync(
+                                teacher.Id,
+                                TeacherApprovalStatus.Suspended)">
+
+Suspend
+
+</button>
+                }
+
+                else if (
+                    teacher.ApprovalStatus ==
+                    TeacherApprovalStatus.Rejected ||
+
+                    teacher.ApprovalStatus ==
+                    TeacherApprovalStatus.Suspended)
+                {
+                    <button type="button"
+                            class="btn btn-sm btn-success"
+                            disabled="@(busy ||
+                                !teacher.Department.IsActive ||
+                                !teacher.Department.College.IsActive)"
+                            @onclick="() => ChangeStatusAsync(
+                                teacher.Id,
+                                TeacherApprovalStatus.Approved)">
+
+Reactivate
+
+</button>
+                }
+
+            </td>
+
+        </tr>
+    }
+
+</tbody>
+
+</table>
+
+</div>
+        }
+
+</div>
+
+</div>
+
+
+@code {
+
+    // ==================================================
+    // COMPONENT VARIABLES
+    // ==================================================
+
+    private List<TeacherProfile> teachers = new();
+
+    private string? message;
+
+    private bool isError;
+
+    private bool loading = true;
+
+    private bool busy;
+
+
+    // ==================================================
+    // INITIALIZE PAGE
+    // ==================================================
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await LoadTeachersAsync();
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherManagement")
+                .LogError(ex, "Unable to load teachers.");
+
+            ShowMessage(
+                "Unable to load registered teachers.",
+                true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+
+    // ==================================================
+    // VERIFY ADMINISTRATOR ACCESS
+    // ==================================================
+
+    private async Task<bool> IsCurrentAdminAsync(
+        UserManager<ApplicationUser> userManager)
+    {
+        var authenticationState =
+            await AuthState.GetAuthenticationStateAsync();
+
+        var principal = authenticationState.User;
+
+        if (principal.Identity?.IsAuthenticated != true)
+        {
+            return false;
+        }
+
+        var currentUser =
+            await userManager.GetUserAsync(principal);
+
+        if (currentUser is null)
+        {
+            return false;
+        }
+
+        return await userManager.IsInRoleAsync(
+            currentUser,
+            "Admin");
+    }
+
+
+    // ==================================================
+    // LOAD TEACHERS
+    // ==================================================
+
+    private async Task LoadTeachersAsync()
+    {
+        await using var scope =
+            ScopeFactory.CreateAsyncScope();
+
+        var db = scope.ServiceProvider
+            .GetRequiredService<ApplicationDbContext>();
+
+        var userManager = scope.ServiceProvider
+            .GetRequiredService<UserManager<ApplicationUser>>();
+
+        if (!await IsCurrentAdminAsync(userManager))
+        {
+            teachers.Clear();
+
+            ShowMessage(
+                "Administrator access is required.",
+                true);
+
+            return;
+        }
+
+        teachers = await db.TeacherProfiles
+
+            .AsNoTracking()
+
+            .Include(t => t.User)
+
+            .Include(t => t.Department)
+
+                .ThenInclude(d => d.College)
+
+            .OrderBy(t => t.FullName)
+
+            .ToListAsync();
+    }
+
+
+    // ==================================================
+    // CHANGE TEACHER APPROVAL STATUS
+    // ==================================================
+
+    private async Task ChangeStatusAsync(
+        int teacherId,
+        TeacherApprovalStatus newStatus)
+    {
+        if (busy)
+            return;
+
+        busy = true;
+
+        message = null;
+
+        try
+        {
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            var userManager = scope.ServiceProvider
+                .GetRequiredService<UserManager<ApplicationUser>>();
+
+
+            // ==========================================
+            // VERIFY ADMINISTRATOR AUTHORIZATION
+            // ==========================================
+
+            if (!await IsCurrentAdminAsync(userManager))
+            {
+                ShowMessage(
+                    "Administrator access is required.",
+                    true);
+
+                return;
+            }
+
+
+            // ==========================================
+            // BEGIN DATABASE TRANSACTION
+            // ==========================================
+
+            await using var transaction =
+                await db.Database.BeginTransactionAsync();
+
+
+            // ==========================================
+            // FIND TEACHER RECORD
+            // ==========================================
+
+            var teacher = await db.TeacherProfiles
+
+                .Include(t => t.User)
+
+                .Include(t => t.Department)
+
+                    .ThenInclude(d => d.College)
+
+                .FirstOrDefaultAsync(t => t.Id == teacherId);
+
+            if (teacher is null)
+            {
+                ShowMessage(
+                    "Teacher record was not found.",
+                    true);
+
+                return;
+            }
+
+
+            // ==========================================
+            // VALIDATE STATUS TRANSITION
+            // ==========================================
+
+            if (!IsValidTransition(
+                teacher.ApprovalStatus,
+                newStatus))
+            {
+                ShowMessage(
+                    "This status change is not allowed.",
+                    true);
+
+                return;
+            }
+
+
+            // ==========================================
+            // APPROVE OR REACTIVATE TEACHER
+            // ==========================================
+
+            if (newStatus == TeacherApprovalStatus.Approved)
+            {
+                if (!teacher.Department.IsActive ||
+                    !teacher.Department.College.IsActive)
+                {
+                    ShowMessage(
+                        "The teacher's college or department is inactive.",
+                        true);
+
+                    return;
+                }
+
+                if (!await userManager.IsInRoleAsync(
+                    teacher.User,
+                    "Teacher"))
+                {
+                    var addRole =
+                        await userManager.AddToRoleAsync(
+                            teacher.User,
+                            "Teacher");
+
+                    if (!addRole.Succeeded)
+                    {
+                        ShowMessage(
+                            string.Join(
+                                "; ",
+                                addRole.Errors.Select(
+                                    e => e.Description)),
+                            true);
+
+                        return;
+                    }
+                }
+
+                teacher.ApprovedAtUtc = DateTime.UtcNow;
+            }
+
+
+            // ==========================================
+            // REJECT OR SUSPEND TEACHER
+            // ==========================================
+
+            else
+            {
+                if (await userManager.IsInRoleAsync(
+                    teacher.User,
+                    "Teacher"))
+                {
+                    var removeRole =
+                        await userManager.RemoveFromRoleAsync(
+                            teacher.User,
+                            "Teacher");
+
+                    if (!removeRole.Succeeded)
+                    {
+                        ShowMessage(
+                            string.Join(
+                                "; ",
+                                removeRole.Errors.Select(
+                                    e => e.Description)),
+                            true);
+
+                        return;
+                    }
+                }
+            }
+
+
+            // ==========================================
+            // UPDATE TEACHER PROFILE
+            // ==========================================
+
+            teacher.ApprovalStatus = newStatus;
+
+            await db.SaveChangesAsync();
+
+
+            // Invalidate existing authentication sessions
+            // upon their next security stamp validation.
+
+            var stampResult =
+                await userManager.UpdateSecurityStampAsync(
+                    teacher.User);
+
+            if (!stampResult.Succeeded)
+            {
+                ShowMessage(
+                    "Unable to update account security.",
+                    true);
+
+                return;
+            }
+
+
+            // ==========================================
+            // COMMIT CHANGES
+            // ==========================================
+
+            await transaction.CommitAsync();
+
+            LoggerFactory.CreateLogger("TeacherManagement")
+                .LogInformation(
+                    "Teacher {TeacherId} status changed to {Status}.",
+                    teacherId,
+                    newStatus);
+
+            ShowMessage(
+
+                newStatus switch
+                {
+                    TeacherApprovalStatus.Approved =>
+                        "Teacher successfully approved.",
+
+                    TeacherApprovalStatus.Rejected =>
+                        "Teacher registration rejected.",
+
+                    TeacherApprovalStatus.Suspended =>
+                        "Teacher account suspended.",
+
+                    _ => "Teacher status updated."
+                },
+
+                false);
+
+
+            // ==========================================
+            // REFRESH TEACHER LIST
+            // ==========================================
+
+            try
+            {
+                await LoadTeachersAsync();
+            }
+            catch (Exception ex)
+            {
+                LoggerFactory.CreateLogger("TeacherManagement")
+                    .LogError(ex, "Unable to refresh teachers.");
+
+                ShowMessage(
+                    "Status saved. Reload the page to refresh the list.",
+                    true);
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherManagement")
+                .LogError(ex, "Unable to update teacher status.");
+
+            ShowMessage(
+                "Unable to update teacher status.",
+                true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+
+    // ==================================================
+    // VALID STATUS TRANSITIONS
+    // ==================================================
+
+    private static bool IsValidTransition(
+        TeacherApprovalStatus currentStatus,
+        TeacherApprovalStatus newStatus)
+    {
+        return newStatus switch
+        {
+            TeacherApprovalStatus.Approved =>
+
+                currentStatus is
+                    TeacherApprovalStatus.Pending or
+                    TeacherApprovalStatus.Rejected or
+                    TeacherApprovalStatus.Suspended,
+
+            TeacherApprovalStatus.Rejected =>
+
+                currentStatus ==
+                TeacherApprovalStatus.Pending,
+
+            TeacherApprovalStatus.Suspended =>
+
+                currentStatus ==
+                TeacherApprovalStatus.Approved,
+
+            _ => false
+        };
+    }
+
+
+    // ==================================================
+    // STATUS BADGE COLORS
+    // ==================================================
+
+    private static string GetStatusClass(
+        TeacherApprovalStatus status)
+    {
+        return status switch
+        {
+            TeacherApprovalStatus.Pending =>
+                "badge bg-warning text-dark",
+
+            TeacherApprovalStatus.Approved =>
+                "badge bg-success",
+
+            TeacherApprovalStatus.Rejected =>
+                "badge bg-danger",
+
+            TeacherApprovalStatus.Suspended =>
+                "badge bg-secondary",
+
+            _ => "badge bg-secondary"
+        };
+    }
+
+
+    // ==================================================
+    // DISPLAY STATUS MESSAGE
+    // ==================================================
+
+    private void ShowMessage(
+        string text,
+        bool error)
+    {
+        message = text;
+
+        isError = error;
+    }
+}

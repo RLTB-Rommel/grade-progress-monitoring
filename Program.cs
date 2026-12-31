@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -12,191 +12,353 @@ using GradeProgressMonitoring.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// --------------------------------------------------
-// Razor Pages + Blazor
-// --------------------------------------------------
-//builder.Services.AddScoped<GradebookService>();
+// ==================================================
+// RAZOR PAGES + BLAZOR
+// ==================================================
+
 builder.Services.AddRazorPages();
+builder.Services.AddStudentAcademicProfiles();
+builder.Services.AddScoped<GradeProgressMonitoring.Services.StrideQualityService>();
+builder.Services.AddPasswordRecovery();
+
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
-// --------------------------------------------------
-// Authentication / Identity
-// --------------------------------------------------
+
+// ==================================================
+// AUTHENTICATION / IDENTITY
+// ==================================================
+
 builder.Services.AddCascadingAuthenticationState();
+
 builder.Services.AddScoped<IdentityRedirectManager>();
-builder.Services.AddScoped<AuthenticationStateProvider, IdentityRevalidatingAuthenticationStateProvider>();
+
+builder.Services.AddScoped<
+    AuthenticationStateProvider,
+    IdentityRevalidatingAuthenticationStateProvider>();
 
 builder.Services.AddAuthentication(options =>
 {
-    options.DefaultScheme = IdentityConstants.ApplicationScheme;
-    options.DefaultSignInScheme = IdentityConstants.ExternalScheme;
+    options.DefaultScheme =
+        IdentityConstants.ApplicationScheme;
+
+    options.DefaultSignInScheme =
+        IdentityConstants.ExternalScheme;
 })
 .AddIdentityCookies();
 
-// --------------------------------------------------
-// DATABASE
-//   - Render/Neon: DATABASE_URL (postgresql://...)
-//   - Local dev: SQLite in /Data/app.db
-// --------------------------------------------------
+
+// ==================================================
+// DATABASE - VERSION 2
+//
+// Local Development:
+//     SQLite - Data/app-v2.db
+//
+// Production (Render):
+//     PostgreSQL - Neon
+//
+// Development always uses SQLite to protect the
+// existing production database.
+// ==================================================
+
 
 static bool LooksLikePostgres(string s)
 {
     s = s.Trim();
-    return s.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase)
-        || s.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase)
-        || s.Contains("Host=", StringComparison.OrdinalIgnoreCase);
+
+    return s.StartsWith(
+               "postgres://",
+               StringComparison.OrdinalIgnoreCase)
+
+        || s.StartsWith(
+               "postgresql://",
+               StringComparison.OrdinalIgnoreCase)
+
+        || s.Contains(
+               "Host=",
+               StringComparison.OrdinalIgnoreCase);
 }
+
 
 static string BuildNpgsqlFromDatabaseUrl(string databaseUrl)
 {
-    // Accept either URI-style (postgresql://user:pass@host/db?sslmode=require)
-    // or already-built Npgsql string (Host=...;Username=...;Password=...;Database=...)
-    if (!databaseUrl.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase) &&
-        !databaseUrl.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase))
+    databaseUrl = databaseUrl.Trim();
+
+    // Accept an existing Npgsql connection string.
+
+    if (!databaseUrl.StartsWith(
+            "postgres://",
+            StringComparison.OrdinalIgnoreCase)
+
+        && !databaseUrl.StartsWith(
+            "postgresql://",
+            StringComparison.OrdinalIgnoreCase))
     {
-        return databaseUrl; // already an Npgsql-style connection string
+        return databaseUrl;
     }
 
     var uri = new Uri(databaseUrl);
 
     var userInfo = uri.UserInfo.Split(':', 2);
-    var username = Uri.UnescapeDataString(userInfo[0]);
-    var password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : "";
+
+    var username =
+        Uri.UnescapeDataString(userInfo[0]);
+
+    var password = userInfo.Length > 1
+        ? Uri.UnescapeDataString(userInfo[1])
+        : "";
 
     var database = uri.AbsolutePath.Trim('/');
 
-    // Preserve sslmode from query if present (default to Require)
-    var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
-    var sslMode = query.TryGetValue("sslmode", out var ssl) ? ssl.ToString() : "Require";
+    var query =
+        Microsoft.AspNetCore.WebUtilities.QueryHelpers
+            .ParseQuery(uri.Query);
+
+    var sslMode = query.TryGetValue(
+        "sslmode",
+        out var ssl)
+        ? ssl.ToString()
+        : "Require";
 
     return
-        $"Host={uri.Host};Port={(uri.Port > 0 ? uri.Port : 5432)};" +
-        $"Database={database};Username={username};Password={password};" +
-        $"SSL Mode={sslMode};Trust Server Certificate=true;Pooling=true;";
+        $"Host={uri.Host};" +
+        $"Port={(uri.Port > 0 ? uri.Port : 5432)};" +
+        $"Database={database};" +
+        $"Username={username};" +
+        $"Password={password};" +
+        $"SSL Mode={sslMode};" +
+        $"Trust Server Certificate=true;" +
+        $"Pooling=true;";
 }
 
-var configConn = builder.Configuration.GetConnectionString("DefaultConnection");
-var envDatabaseUrl = Environment.GetEnvironmentVariable("DATABASE_URL");
 
-string? postgresConn = null;
+// ==================================================
+// DATABASE ENVIRONMENT SELECTION
+// ==================================================
 
-// Prefer DATABASE_URL on Render
-if (!string.IsNullOrWhiteSpace(envDatabaseUrl))
+if (builder.Environment.IsDevelopment())
 {
-    postgresConn = BuildNpgsqlFromDatabaseUrl(envDatabaseUrl);
-}
-else if (!string.IsNullOrWhiteSpace(configConn) && LooksLikePostgres(configConn))
-{
-    postgresConn = configConn;
-}
+    // --------------------------------------------------
+    // LOCAL DEVELOPMENT DATABASE
+    // --------------------------------------------------
 
-if (!string.IsNullOrWhiteSpace(postgresConn))
-{
-    builder.Services.AddDbContext<ApplicationDbContext>(options =>
-        options.UseNpgsql(postgresConn)
-    // ✅ Optional: log warnings instead of crashing if you want
-    // .ConfigureWarnings(w => w.Log(RelationalEventId.PendingModelChangesWarning))
-    );
+    // Always use a separate SQLite database locally.
+    // Ignore any existing PostgreSQL configuration.
+
+    var sqliteDir = Path.Combine(
+        builder.Environment.ContentRootPath,
+        "Data");
+
+    Directory.CreateDirectory(sqliteDir);
+
+    var sqlitePath = Path.Combine(
+        sqliteDir,
+        "app-v2.db");
+
+    var sqliteConn =
+        $"Data Source={sqlitePath};Cache=Shared";
+
+    builder.Services.AddDbContext<ApplicationDbContext>(
+        options => options.UseSqlite(sqliteConn));
+
+    Console.WriteLine(
+        $"GPMS V2 Development Database: {sqlitePath}");
 }
 else
 {
-    // Local SQLite fallback
-    // IMPORTANT NOTE:
-    // This writes to bin/.../Data/app.db (AppContext.BaseDirectory), not your project root.
-    var sqliteDir = Path.Combine(builder.Environment.ContentRootPath, "Data");
-    Directory.CreateDirectory(sqliteDir);
+    // --------------------------------------------------
+    // PRODUCTION DATABASE - POSTGRESQL
+    // --------------------------------------------------
 
-    var sqlitePath = Path.Combine(sqliteDir, "app.db");
-    var sqliteConn = $"Data Source={sqlitePath};Cache=Shared";
+    var configConn =
+        builder.Configuration.GetConnectionString(
+            "DefaultConnection");
 
-    builder.Services.AddDbContext<ApplicationDbContext>(options =>
-        options.UseSqlite(sqliteConn));
+    var envDatabaseUrl =
+        Environment.GetEnvironmentVariable(
+            "DATABASE_URL");
+
+    string? postgresConn = null;
+
+    if (!string.IsNullOrWhiteSpace(envDatabaseUrl))
+    {
+        postgresConn =
+            BuildNpgsqlFromDatabaseUrl(envDatabaseUrl);
+    }
+    else if (!string.IsNullOrWhiteSpace(configConn)
+             && LooksLikePostgres(configConn))
+    {
+        postgresConn =
+            BuildNpgsqlFromDatabaseUrl(configConn);
+    }
+
+    // Do not silently use SQLite in production.
+
+    if (string.IsNullOrWhiteSpace(postgresConn))
+    {
+        throw new InvalidOperationException(
+            "PostgreSQL database configuration is missing. " +
+            "Please configure DATABASE_URL or DefaultConnection.");
+    }
+
+    builder.Services.AddDbContext<ApplicationDbContext>(
+        options => options.UseNpgsql(postgresConn));
+
+    Console.WriteLine(
+        "GPMS Production Database: PostgreSQL");
 }
+
 
 builder.Services.AddDatabaseDeveloperPageExceptionFilter();
 
-// --------------------------------------------------
-// Identity configuration
-// --------------------------------------------------
+
+// ==================================================
+// IDENTITY CONFIGURATION
+// ==================================================
+
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
 {
     options.SignIn.RequireConfirmedAccount = true;
-    options.Stores.SchemaVersion = IdentitySchemaVersions.Version2;
+
+    options.Stores.SchemaVersion =
+        IdentitySchemaVersions.Version2;
 })
 .AddRoles<IdentityRole>()
 .AddEntityFrameworkStores<ApplicationDbContext>()
 .AddSignInManager()
 .AddDefaultTokenProviders();
 
-// --------------------------------------------------
-// App Services
-// --------------------------------------------------
-builder.Services.AddScoped<GradingTemplateService>();
 
-// Dev email sender (no-op)
-builder.Services.AddSingleton<IEmailSender<ApplicationUser>, IdentityNoOpEmailSender>();
+// ==================================================
+// APPLICATION SERVICES
+// ==================================================
+
+builder.Services.AddScoped<GradingTemplateService>();
+builder.Services.AddScoped<DepartmentHeadAssignmentService>();
+builder.Services.AddScoped<CollegeSecretaryAssignmentService>();
+builder.Services.AddScoped<AttendancePolicyService>();
+builder.Services.AddScoped<GradingConfigurationWorkflowService>();
+builder.Services.AddScoped<GradingConfigurationReviewService>();
+builder.Services.AddScoped<global::GradeProgressMonitoring.Services.TeacherAssessmentService>();
+
+
+// ==================================================
+// DEVELOPMENT EMAIL SENDER
+// ==================================================
+
+builder.Services.AddSingleton<
+    IEmailSender<ApplicationUser>,
+    IdentityNoOpEmailSender>();
+
+
+// ==================================================
+// BUILD APPLICATION
+// ==================================================
 
 var app = builder.Build();
 
-// --------------------------------------------------
-// Ensure DB exists + migrations applied (SAFE on Render)
-// --------------------------------------------------
-await TryMigrateDbAsync(app);
 
-// Seed roles and admin user (SAFE too)
+// ==================================================
+// DATABASE INITIALIZATION AND UPGRADES
+// ==================================================
+
+await TryMigrateDbAsync(app);
+await app.InitializeStudentAcademicProfilesAsync();
+await app.InitializePasswordRecoveryAsync();
+await app.InitializeFacultyIntroductionsAsync();
+await GradeProgressMonitoring.Services.StrideQualityRegistration.InitializeStrideQualityAsync(app);
+
+
+// ==================================================
+// SEED IDENTITY ROLES AND ADMINISTRATOR
+// ==================================================
+
 await TrySeedIdentityAsync(app);
 
-// --------------------------------------------------
-// HTTP Pipeline
-// --------------------------------------------------
+
+// ==================================================
+// HTTP PIPELINE
+// ==================================================
+
 if (app.Environment.IsDevelopment())
 {
     app.UseMigrationsEndPoint();
 }
 else
 {
-    app.UseExceptionHandler("/Error", createScopeForErrors: true);
+    app.UseExceptionHandler(
+        "/Error",
+        createScopeForErrors: true);
+
     app.UseHsts();
 }
 
 app.UseStatusCodePagesWithReExecute("/not-found");
+
 app.UseHttpsRedirection();
 
 app.UseStaticFiles();
+
 app.UseRouting();
 
 app.UseAuthentication();
+
 app.UseAuthorization();
+app.UseRateLimiter();
 
 app.UseAntiforgery();
 
 app.MapStaticAssets();
+
 app.MapRazorPages();
 
-// --------------------------------------------------
-// Custom Logout Endpoint
-// --------------------------------------------------
+
+// ==================================================
+// CUSTOM LOGOUT ENDPOINT
+// ==================================================
+
 app.MapPost("/logout", async (
+
     HttpContext httpContext,
+
     [FromForm] string? returnUrl,
+
     SignInManager<ApplicationUser> signInManager) =>
 {
     await signInManager.SignOutAsync();
-    return Results.LocalRedirect(SanitizeLocalReturnUrl(returnUrl));
+
+    return Results.LocalRedirect(
+        SanitizeLocalReturnUrl(returnUrl));
 })
 .RequireAuthorization();
+
+
+// ==================================================
+// IDENTITY AND BLAZOR ENDPOINTS
+// ==================================================
 
 app.MapAdditionalIdentityEndpoints();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
+
+// ==================================================
+// RUN APPLICATION
+// ==================================================
+
 app.Run();
 
-// --------------------------------------------------
-// Helpers
-// --------------------------------------------------
+
+// ==================================================
+// HELPER METHODS
+// ==================================================
+
+
+// ==================================================
+// SANITIZE LOCAL RETURN URL
+// ==================================================
+
 static string SanitizeLocalReturnUrl(string? returnUrl)
 {
     if (string.IsNullOrWhiteSpace(returnUrl))
@@ -204,75 +366,176 @@ static string SanitizeLocalReturnUrl(string? returnUrl)
 
     returnUrl = returnUrl.Trim();
 
-    if (Uri.TryCreate(returnUrl, UriKind.Absolute, out _))
+    if (returnUrl.Contains('\\'))
+    {
         return "/";
+    }
 
-    if (returnUrl.StartsWith("//", StringComparison.Ordinal))
+    if (Uri.TryCreate(
+        returnUrl,
+        UriKind.Absolute,
+        out _))
+    {
         return "/";
+    }
 
-    if (returnUrl.StartsWith("~/", StringComparison.Ordinal))
+    if (returnUrl.StartsWith(
+        "//",
+        StringComparison.Ordinal))
+    {
+        return "/";
+    }
+
+    if (returnUrl.StartsWith(
+        "~/",
+        StringComparison.Ordinal))
+    {
         return returnUrl;
+    }
 
-    if (!returnUrl.StartsWith("/", StringComparison.Ordinal))
+    if (!returnUrl.StartsWith(
+        "/",
+        StringComparison.Ordinal))
+    {
         return "/" + returnUrl;
+    }
 
     return returnUrl;
 }
 
+
+// ==================================================
+// DATABASE MIGRATION AND UPGRADE HELPER
+// ==================================================
+
 static async Task TryMigrateDbAsync(WebApplication app)
 {
     using var scope = app.Services.CreateScope();
-    var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>()
-                                     .CreateLogger("StartupMigrations");
 
-    var env = scope.ServiceProvider.GetRequiredService<IHostEnvironment>();
+    var logger = scope.ServiceProvider
+        .GetRequiredService<ILoggerFactory>()
+        .CreateLogger("StartupMigrations");
 
-    // Retry helps Render/Neon where DB might not be ready yet
+    var env = scope.ServiceProvider
+        .GetRequiredService<IHostEnvironment>();
+
+
     const int maxAttempts = 5;
-    for (int attempt = 1; attempt <= maxAttempts; attempt++)
+
+
+    for (int attempt = 1;
+         attempt <= maxAttempts;
+         attempt++)
     {
         try
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            await db.Database.MigrateAsync();
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
 
-            logger.LogInformation("Database migration completed.");
+
+            // --------------------------------------------------
+            // LOCAL DEVELOPMENT - SQLITE
+            // --------------------------------------------------
+
+            if (env.IsDevelopment() &&
+                db.Database.IsSqlite())
+            {
+                // Create the database if it does not
+                // already exist.
+
+                await db.Database.EnsureCreatedAsync();
+
+
+                // ==============================================
+                // NEW: NON-DESTRUCTIVE VERSION 2 UPGRADES
+                //
+                // Adds missing TeacherProfiles table and indexes
+                // without removing existing college, department,
+                // student, or user records.
+                // ==============================================
+
+                await DevelopmentDatabaseUpgrade.ApplyAsync(db);
+
+
+                logger.LogInformation(
+                    "SQLite V2 development database " +
+                    "initialized and upgraded.");
+            }
+
+            // --------------------------------------------------
+            // PRODUCTION - POSTGRESQL
+            // --------------------------------------------------
+
+            else
+            {
+                await db.Database.MigrateAsync();
+            }
+
+
+            logger.LogInformation(
+                "Database migration completed.");
+
             return;
         }
+
         catch (Exception ex)
         {
-            logger.LogError(ex, "Database migration failed (attempt {Attempt}/{Max}).", attempt, maxAttempts);
+            logger.LogError(
+                ex,
+                "Database migration failed " +
+                "(attempt {Attempt}/{Max}).",
+                attempt,
+                maxAttempts);
 
-            // ✅ Don’t crash production container
+
+            // Retry production database connection.
+
             if (!env.IsDevelopment())
             {
-                // Wait then retry
-                await Task.Delay(TimeSpan.FromSeconds(3 * attempt));
+                await Task.Delay(
+                    TimeSpan.FromSeconds(3 * attempt));
+
                 continue;
             }
 
-            // In development, failing fast is OK
+
+            // Fail immediately during local development.
+
             throw;
         }
     }
 
-    logger.LogWarning("Database migration could not be completed after retries. App will continue running.");
+
+    logger.LogWarning(
+        "Database migration could not be completed " +
+        "after retries. App will continue running.");
 }
+
+
+// ==================================================
+// IDENTITY SEEDING HELPER
+// ==================================================
 
 static async Task TrySeedIdentityAsync(WebApplication app)
 {
     using var scope = app.Services.CreateScope();
-    var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>()
-                                     .CreateLogger("StartupSeeder");
+
+    var logger = scope.ServiceProvider
+        .GetRequiredService<ILoggerFactory>()
+        .CreateLogger("StartupSeeder");
 
     try
     {
         await IdentitySeeder.SeedAsync(app.Services);
-        logger.LogInformation("Identity seeding completed.");
+
+        logger.LogInformation(
+            "Identity seeding completed.");
     }
+
     catch (Exception ex)
     {
-        logger.LogError(ex, "Identity seeding failed.");
-        // ✅ Don’t crash production container
+        logger.LogError(
+            ex,
+            "Identity seeding failed.");
     }
 }

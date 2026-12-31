@@ -1,0 +1,346 @@
+@page "/teacher/professional-development"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using Microsoft.JSInterop
+@using GradeProgressMonitoring.Services
+@attribute [Authorize(Roles="Teacher")]
+@inject TeacherAssessmentService Service
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject ILogger<TeacherProfessionalDevelopment> Logger
+
+<PageTitle>My Professional Development (IDP) | STRIDE</PageTitle>
+<h3>My Professional Development (IDP)</h3>
+<p class="text-muted">Find relevant training, plan your development and record completed activities.</p>
+<div class="card mb-3">
+    <div class="card-body row g-2 align-items-end">
+        <div class="col-md-4">
+            <label class="form-label">Two-year period start</label>
+            <input type="date" class="form-control" @bind="periodStart" disabled="@busy" />
+            <div class="small text-muted">Ends two years after the start, less one day.</div>
+        </div>
+        <div class="col-md-4">
+            <label class="form-label">Previously saved periods</label>
+            <select class="form-select" @bind="savedPeriod" disabled="@busy">
+                <option value="">Choose a saved period</option>
+                @if (workspace is not null)
+                {
+                    @foreach (var d in workspace.SavedPeriods) { <option value="@d.ToString("yyyy-MM-dd")">@d.ToString("yyyy-MM-dd") – @FacultyDevelopmentRules.End(d).ToString("yyyy-MM-dd")</option> }
+                }
+            </select>
+        </div>
+        <div class="col-md-4 d-flex gap-2 flex-wrap">
+            <button class="btn btn-primary" @onclick="LoadAsync" disabled="@busy">Load Selected Start</button>
+            <button class="btn btn-outline-secondary" @onclick="OpenSavedAsync" disabled="@(busy || string.IsNullOrWhiteSpace(savedPeriod))">Open Saved</button>
+        </div>
+        <p class="small text-muted mb-0">Save draft changes before switching reporting periods. Periods cannot overlap.</p>
+    </div>
+</div>
+@if (message is not null)
+{
+    <div class="alert @(error ? "alert-danger" : "alert-success")" role="status">@message</div>
+}
+@if (workspace is not null)
+{
+    <div class="d-flex justify-content-between flex-wrap align-items-start mb-3 gap-2">
+        <div>
+            <h4 class="mb-1">@workspace.PeriodStart.ToString("MMMM d, yyyy") – @workspace.PeriodEnd.ToString("MMMM d, yyyy")</h4>
+            <strong>@workspace.Profile.InstructorName</strong>
+            <div class="text-muted small">@workspace.Profile.Department — @workspace.Profile.College · Draft revision @workspace.Revision</div>
+        </div>
+        <div class="d-flex gap-2 flex-wrap">
+            <button class="btn btn-primary" @onclick="SaveOnlyAsync" disabled="@busy">Save IDP Draft</button>
+            <button class="btn btn-success" @onclick="ExportAsync" disabled="@busy">Save &amp; Generate IDP (Word)</button>
+        </div>
+    </div>
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Development activities</div><h3>@items.Count</h3></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Completed (self-reported)</div><h3 class="text-success">@items.Count(i => i.Status == "Completed")</h3></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Current catalog listings</div><h3>@CurrentListings.Count</h3></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Published providers</div><h3>@workspace.Providers.Count</h3></div></div></div>
+    </div>
+    <div class="nav nav-tabs mb-3" role="tablist" aria-label="Development sections">
+        <button class="nav-link @(tab==0?"active":"")" @onclick="()=>tab=0">My IDP &amp; Completion Records</button>
+        <button class="nav-link @(tab==1?"active":"")" @onclick="()=>tab=1">Discover Training</button>
+        <button class="nav-link @(tab==2?"active":"")" @onclick="()=>tab=2">My Profile &amp; Purpose</button>
+    </div>
+    @if (tab == 2)
+    {
+        <div class="card mb-3">
+            <div class="card-header"><strong>IDP faculty details</strong></div>
+            <div class="card-body">
+                <div class="mb-2"><strong>@workspace.Profile.InstructorName</strong><div>@(workspace.Profile.FacultyPosition ?? "[NEEDS INPUT: current position]") <a href="/teacher/faculty-profile">My Faculty Profile</a></div></div>
+                <div class="row g-2">
+                    <div class="col-md-4"><label class="form-label">Salary grade</label><input class="form-control" @bind="details.SalaryGrade" maxlength="80" disabled="@busy" /></div>
+                    <div class="col-md-4"><label class="form-label">Years in position</label><input class="form-control" @bind="details.YearsInPosition" maxlength="80" disabled="@busy" /></div>
+                    <div class="col-md-4"><label class="form-label">Years in TUP</label><input class="form-control" @bind="details.YearsInTup" maxlength="80" disabled="@busy" /></div>
+                    <div class="col-md-4"><label class="form-label">Division</label><input class="form-control" @bind="details.Division" maxlength="150" disabled="@busy" /></div>
+                    <div class="col-md-4"><label class="form-label">Office</label><input class="form-control" @bind="details.Office" maxlength="200" disabled="@busy" /></div>
+                    <div class="col-md-4"><label class="form-label">Supervisor name</label><input class="form-control" @bind="details.Supervisor" maxlength="150" disabled="@busy" /></div>
+                    <div class="col-12"><label class="form-label">Professional interests / administrative functions (search keywords)</label><textarea class="form-control" @bind="details.Interests" maxlength="500" rows="2" disabled="@busy"></textarea></div>
+                </div>
+                <hr />
+                <h6>Purpose of development (select applicable)</h6>
+                <div class="form-check"><input id="idp-meet" class="form-check-input" type="checkbox" @bind="details.MeetCurrent" disabled="@busy" /><label for="idp-meet" class="form-check-label">Meet the competencies of current position</label></div>
+                <div class="form-check"><input id="idp-increase" class="form-check-input" type="checkbox" @bind="details.IncreaseCurrent" disabled="@busy" /><label for="idp-increase" class="form-check-label">Increase the level of competencies of current position</label></div>
+                <div class="form-check"><input id="idp-next" class="form-check-input" type="checkbox" @bind="details.NextPosition" disabled="@busy" /><label for="idp-next" class="form-check-label">Meet the competencies of the next higher position</label></div>
+                <div class="form-check"><input id="idp-new" class="form-check-input" type="checkbox" @bind="details.NewCompetencies" disabled="@busy" /><label for="idp-new" class="form-check-label">Acquire new competencies across different functions / positions</label></div>
+                <label class="form-label mt-2">Other purpose (optional)</label><input class="form-control" @bind="details.OtherPurpose" maxlength="250" disabled="@busy" />
+                <label class="form-label mt-2">No further development desired or required</label>
+                <select class="form-select" @bind="details.NoFurtherDevelopment" disabled="@busy">
+                    <option value="">Not selected</option>
+                    @foreach (var v in FacultyDevelopmentRules.NoFurtherOptions.Where(v=>v.Length>0)) { <option value="@v">@v</option> }
+                </select>
+                <p class="small text-muted mt-2">Confirm competency gaps and mission-critical priorities with your supervisor using the applicable competency assessment. The system does not infer a deficiency from a class topic.</p>
+            </div>
+        </div>
+    }
+    else if (tab == 1)
+    {
+        <div class="card mb-3">
+            <div class="card-header"><strong>Discover relevant professional development</strong></div>
+            <div class="card-body">
+                <div class="mb-2 small">Choose a subject or recorded topic, or enter any specialization or administrative competency. Refine keywords before opening an external search; do not include student names, identifiers or private notes.</div>
+                <div class="row g-2">
+                    <div class="col-md-6"><label class="form-label">My assigned subjects</label><select class="form-select" @bind="selectedSubject" @bind:after="UseSubject">
+                        <option value="">Choose a subject</option>@foreach(var s in workspace.Subjects){<option value="@s">@s</option>}
+                    </select></div>
+                    <div class="col-md-6"><label class="form-label">Recent IFAR class topics</label><select class="form-select" @bind="selectedTopic" @bind:after="UseTopic">
+                        <option value="">Choose a topic</option>@foreach(var s in workspace.RecentTopics){<option value="@s">@s</option>}
+                    </select></div>
+                    <div class="col-12"><label class="form-label">Training keywords</label><input class="form-control" @bind="keywords" @bind:event="oninput" maxlength="180" placeholder="e.g. Specialization, technology, skill or office function"/></div>
+                    <div class="col-md-3"><label class="form-label">Delivery</label><select class="form-select" @bind="delivery"><option value="">All formats</option>@foreach(var m in FacultyDevelopmentRules.Modalities){<option value="@m">@m</option>}</select></div>
+                    <div class="col-md-3"><label class="form-label">Location contains</label><input class="form-control" @bind="location" @bind:event="oninput" maxlength="100" placeholder="City, country"/></div>
+                    <div class="col-md-3"><label class="form-label">Cost note contains</label><input class="form-control" @bind="cost" @bind:event="oninput" maxlength="80" placeholder="e.g. Free"/></div>
+                    <div class="col-md-3"><label class="form-label">Certificate / CPD note contains</label><input class="form-control" @bind="certificate" @bind:event="oninput" maxlength="80" placeholder="e.g. CPD"/></div>
+                </div>
+                <div class="d-flex gap-2 flex-wrap mt-3">
+                    <button class="btn btn-outline-primary" @onclick="RefreshDirectoryAsync" disabled="@busy">Refresh Published Listings</button>
+                    <button class="btn btn-outline-secondary" @onclick="UseInterests" disabled="@(busy || string.IsNullOrWhiteSpace(details.Interests))">Use My Interests</button>
+                    @if (!string.IsNullOrWhiteSpace(keywords))
+                    {
+                        <a class="btn btn-primary" href="@FacultyDevelopmentRules.SearchUrl(keywords,null,delivery,location)" target="_blank" rel="noopener noreferrer">Search Current Listings on Web</a>
+                    }
+                </div>
+                <div class="small text-muted mt-2">Web search opens a browser tab on request. No web search results are automatically imported or claimed available. Verify the official course details, then add a manual proposed activity.</div>
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between"><strong>Published training opportunities</strong><span class="badge bg-secondary">@FilteredListings.Count</span></div>
+            <div class="card-body">
+                @if (FilteredListings.Count == 0)
+                {
+                    <p class="text-muted">No current verified catalog listings match these filters. Search the web or add an independent development activity.</p>
+                }
+                @foreach (var o in FilteredListings)
+                {
+                    <div class="border rounded p-3 mb-2" @key="o.Id">
+                        <div class="d-flex gap-2 justify-content-between flex-wrap"><strong>@o.Title</strong><span class="badge bg-success">Checked @(o.VerifiedOn?.ToString("yyyy-MM-dd"))</span></div>
+                        <div>@o.Provider — @o.Delivery @(!string.IsNullOrWhiteSpace(o.Location) ? "— " + o.Location : "")</div>
+                        <div class="small">Schedule: @(o.StartDate?.ToString("yyyy-MM-dd") ?? "Verify with provider") @(o.EndDate.HasValue ? "to " + o.EndDate.Value.ToString("yyyy-MM-dd") : "")</div>
+                        <div class="small">Registration deadline: @(o.RegistrationDeadline?.ToString("yyyy-MM-dd") ?? "Not confirmed")</div>
+                        <div class="small">Cost: @(string.IsNullOrWhiteSpace(o.CostNote)?"Not confirmed":o.CostNote)</div>
+                        <div class="small">Certificate: @(string.IsNullOrWhiteSpace(o.CertificateNote)?"Not confirmed":o.CertificateNote)</div>
+                        <div class="small">CPD: @(string.IsNullOrWhiteSpace(o.CpdNote)?"Not confirmed":o.CpdNote)</div>
+                        <div class="d-flex flex-wrap gap-2 mt-2">
+                            <a class="btn btn-sm btn-outline-dark" href="@o.SourceUrl" target="_blank" rel="noopener noreferrer">Official Listing</a>
+                            <button class="btn btn-sm btn-outline-primary" @onclick="()=>AddOpportunity(o)" disabled="@(busy || items.Any(i=>i.OpportunityId==o.Id))">@(items.Any(i=>i.OpportunityId==o.Id) ? "Already in IDP" : "Add to IDP")</button>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header"><strong>Training provider directory</strong></div>
+            <div class="card-body">
+                @foreach (var p in FilteredProviders)
+                {
+                    <div class="border-bottom py-2">
+                        <strong>@p.Name</strong><div class="small text-muted">@p.Specializations</div>
+                        <div class="d-flex gap-3 small"><a href="@p.Website" target="_blank" rel="noopener noreferrer">Provider website</a>
+                        @if(!string.IsNullOrWhiteSpace(keywords)){<a href="@FacultyDevelopmentRules.SearchUrl(keywords,p.Website,delivery,location)" target="_blank" rel="noopener noreferrer">Search this provider</a>}</div>
+                    </div>
+                }
+                @if (FilteredProviders.Count==0) { <p class="text-muted">No matching published providers. Search the web or suggest a provider below.</p> }
+                <h6 class="mt-3">Suggest a new training facility / provider</h6>
+                <div class="row g-2"><div class="col-md-4"><label class="form-label">Provider name</label><input class="form-control" @bind="suggestName" maxlength="200" disabled="@busy"/></div><div class="col-md-4"><label class="form-label">Official website (HTTPS)</label><input class="form-control" @bind="suggestUrl" maxlength="800" disabled="@busy"/></div><div class="col-md-4"><label class="form-label">Specializations</label><input class="form-control" @bind="suggestTags" maxlength="500" disabled="@busy"/></div></div>
+                <button class="btn btn-outline-primary mt-2" @onclick="SuggestAsync" disabled="@busy">Send Provider Suggestion for Review</button>
+            </div>
+        </div>
+        <button class="btn btn-outline-primary mb-3" @onclick="AddManual" disabled="@busy">Add Independent Development Activity</button>
+    }
+    else
+    {
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+            <strong>Individual Development Plan entries</strong>
+            <button class="btn btn-outline-primary" @onclick="AddManual" disabled="@busy">Add Development Activity</button>
+        </div>
+        <p class="small text-muted">Draft priorities and competency indicators must be confirmed with the supervisor. A course listing does not mean that a competency is deficient. Record actual completions only after the activity has occurred.</p>
+        @if(items.Count==0){<div class="alert alert-info">No development activities recorded. Add an activity or choose training from Discover Training.</div>}
+        @foreach(var item in items)
+        {
+            <section class="card mb-3" @key="item.Key">
+                <div class="card-header d-flex justify-content-between align-items-center gap-2">
+                    <strong>@(string.IsNullOrWhiteSpace(item.Activity)?"New development activity":item.Activity)</strong>
+                    <span class="badge @(item.Status=="Completed"?"bg-success":"bg-secondary")">@item.Status</span>
+                </div>
+                <div class="card-body">
+                    @if(item.OpportunityId.HasValue){<div class="small text-muted mb-2">Catalog-linked training #@(item.OpportunityId). Saved source details are retained even if the listing expires.</div>}
+                    <div class="row g-2">
+                        <div class="col-md-8"><label class="form-label">Target competency</label><input class="form-control" @bind="item.Competency" maxlength="250" disabled="@busy"/></div>
+                        <div class="col-md-4"><label class="form-label">Priority for IDP</label><select class="form-select" @bind="item.Priority" disabled="@busy"><option value="">Needs confirmation</option>@foreach(var priority in FacultyDevelopmentRules.Priorities.Where(x=>x.Length>0)){<option value="@priority">@priority</option>}</select></div>
+                        <div class="col-12"><label class="form-label">Specific behavioral indicator not consistently demonstrated / advancement goal</label><textarea class="form-control" rows="2" @bind="item.Behavior" maxlength="600" disabled="@busy" placeholder="Use confirmed assessment or explicitly proposed advancement goal"></textarea></div>
+                        <div class="col-12"><label class="form-label">Development activity</label><textarea class="form-control" rows="2" @bind="item.Activity" maxlength="400" disabled="@busy"></textarea></div>
+                        <div class="col-md-7"><label class="form-label">Support needed</label><textarea class="form-control" rows="2" @bind="item.Support" maxlength="400" disabled="@busy"></textarea></div>
+                        <div class="col-md-5"><label class="form-label">Trainer / provider</label><input class="form-control" @bind="item.Provider" maxlength="200" disabled="@(busy || item.OpportunityId.HasValue)"/></div>
+                        <div class="col-md-8"><label class="form-label">Official source link (optional HTTPS)</label><input class="form-control" @bind="item.SourceUrl" maxlength="800" disabled="@(busy || item.OpportunityId.HasValue)"/></div>
+                        <div class="col-md-4"><label class="form-label">Target completion date</label><input class="form-control" type="date" @bind="item.TargetDate" disabled="@busy"/></div>
+                        <div class="col-md-4"><label class="form-label">Progress status</label><select class="form-select" @bind="item.Status" disabled="@busy">@foreach(var status in FacultyDevelopmentRules.Statuses){<option value="@status">@status</option>}</select></div>
+                    </div>
+                    @if (item.Status=="Completed" || item.CompletedDate.HasValue || item.CompletionNote.Length>0 || item.Evidence.Length>0)
+                    {
+                        <div class="border rounded p-3 mt-3">
+                            <strong>Actual completion (self-reported)</strong>
+                            <div class="row g-2 mt-1">
+                                <div class="col-md-4"><label class="form-label">Actual completion date</label><input type="date" class="form-control" @bind="item.CompletedDate" disabled="@busy"/></div>
+                                <div class="col-md-8"><label class="form-label">Certificate / evidence reference (optional)</label><input class="form-control" maxlength="400" @bind="item.Evidence" disabled="@busy" placeholder="Certificate number, filename or link"/></div>
+                                <div class="col-12"><label class="form-label">Actual completion / outcome</label><textarea class="form-control" @bind="item.CompletionNote" rows="2" maxlength="650" disabled="@busy"></textarea></div>
+                            </div>
+                            @if(item.Status!="Completed"){<button class="btn btn-sm btn-outline-secondary mt-2" @onclick="()=>ClearCompletion(item)" disabled="@busy">Clear Completion Details</button>}
+                            <p class="small text-muted mt-2 mb-0">Saved completed entries become available as evidence in IPCR and optional accomplishments in IFAR. Certificates are references, not authenticated credentials.</p>
+                        </div>
+                    }
+                    <button class="btn btn-sm btn-outline-danger mt-3" @onclick="()=>items.Remove(item)" disabled="@(busy || item.Status=="Completed" || WasCompleted(item.Key))">Remove Draft Activity</button>
+                </div>
+            </section>
+        }
+        <p class="small text-muted">Save before leaving this page. Certificate documents and photographs can be supplied separately; this version stores their references.</p>
+    }
+    <button class="btn btn-primary mb-4" @onclick="SaveOnlyAsync" disabled="@busy">Save IDP Draft</button>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name="topic")] public string? Topic { get; set; }
+    private DateOnly periodStart = new(FacultyDevelopmentRules.Today().Month == 12 ? FacultyDevelopmentRules.Today().Year+1 : FacultyDevelopmentRules.Today().Year,1,1);
+    private DevelopmentWorkspace? workspace;
+    private DetailsEdit details = new();
+    private List<ItemEdit> items = new();
+    private string savedPeriod="", keywords="", selectedSubject="", selectedTopic="", delivery="", location="", cost="", certificate="";
+    private string suggestName="",suggestUrl="",suggestTags="";
+    private int tab;
+    private bool busy,error;
+    private string? message;
+
+    private sealed class DetailsEdit
+    {
+        public string SalaryGrade {get;set;}=""; public string YearsInPosition {get;set;}=""; public string YearsInTup {get;set;}="";
+        public string Division {get;set;}=""; public string Office {get;set;}=""; public string Supervisor {get;set;}="";
+        public bool MeetCurrent {get;set;}
+        public bool IncreaseCurrent {get;set;}
+        public bool NextPosition {get;set;}
+        public bool NewCompetencies {get;set;}
+        public string OtherPurpose {get;set;}=""; public string NoFurtherDevelopment {get;set;}=""; public string Interests {get;set;}="";
+        public DevelopmentDetails ToDetails()=>new(SalaryGrade,YearsInPosition,YearsInTup,Division,Office,Supervisor,MeetCurrent,IncreaseCurrent,NextPosition,NewCompetencies,OtherPurpose,NoFurtherDevelopment,Interests);
+        public static DetailsEdit From(DevelopmentDetails d)=>new(){SalaryGrade=d.SalaryGrade,YearsInPosition=d.YearsInPosition,YearsInTup=d.YearsInTup,Division=d.Division,Office=d.Office,Supervisor=d.Supervisor,MeetCurrent=d.MeetCurrent,IncreaseCurrent=d.IncreaseCurrent,NextPosition=d.NextPosition,NewCompetencies=d.NewCompetencies,OtherPurpose=d.OtherPurpose,NoFurtherDevelopment=d.NoFurtherDevelopment,Interests=d.Interests};
+    }
+    private sealed class ItemEdit
+    {
+        public string Key {get;set;}=Guid.NewGuid().ToString("N");
+        public int? OpportunityId {get;set;}
+        public string Competency {get;set;}=""; public string Priority {get;set;}=""; public string Behavior {get;set;}=""; public string Activity {get;set;}=""; public string Support {get;set;}=""; public string Provider {get;set;}=""; public string SourceUrl {get;set;}="";
+        public DateOnly? TargetDate {get;set;}
+        public string Status {get;set;}="Planned";
+        public DateOnly? CompletedDate {get;set;}
+        public string CompletionNote {get;set;}=""; public string Evidence {get;set;}="";
+        public DevelopmentItem ToItem()=>new(Key,OpportunityId,Competency,Priority,Behavior,Activity,Support,Provider,TargetDate,SourceUrl,Status,CompletedDate,CompletionNote,Evidence);
+        public static ItemEdit From(DevelopmentItem i)=>new(){Key=i.Key,OpportunityId=i.OpportunityId,Competency=i.Competency,Priority=i.Priority,Behavior=i.BehavioralIndicator,Activity=i.Activity,Support=i.Support,Provider=i.Provider,TargetDate=i.TargetDate,SourceUrl=i.SourceUrl,Status=i.Status,CompletedDate=i.CompletedDate,CompletionNote=i.CompletionNote,Evidence=i.EvidenceReference};
+    }
+    private IReadOnlyList<DevelopmentOpportunity> CurrentListings=>workspace?.Opportunities.Where(o=>FacultyDevelopmentRules.IsCurrent(o,FacultyDevelopmentRules.Today())).ToList()??new List<DevelopmentOpportunity>();
+    private List<DevelopmentOpportunity> FilteredListings=>CurrentListings.Select(o=>(Row:o,Score:FacultyDevelopmentRules.Match(o.Title+" "+o.Tags+" "+o.Provider,keywords)))
+        .Where(x=>x.Score>0 && (delivery==""||x.Row.Delivery==delivery) && x.Row.Location.Contains(location,StringComparison.OrdinalIgnoreCase)
+            && x.Row.CostNote.Contains(cost,StringComparison.OrdinalIgnoreCase) && (x.Row.CertificateNote+" "+x.Row.CpdNote).Contains(certificate,StringComparison.OrdinalIgnoreCase))
+        .OrderByDescending(x=>x.Score).ThenBy(x=>x.Row.RegistrationDeadline??DateOnly.MaxValue).ThenBy(x=>x.Row.Title).Select(x=>x.Row).Take(200).ToList();
+    private List<DevelopmentProvider> FilteredProviders=>workspace?.Providers
+        .Select(p=>(Row:p,Score:FacultyDevelopmentRules.Match(p.Name+" "+p.Specializations,keywords)))
+        .Where(x=>x.Score>0).OrderByDescending(x=>x.Score).ThenBy(x=>x.Row.Name).Select(x=>x.Row).Take(200).ToList()??new();
+    protected override async Task OnInitializedAsync()
+    {
+        if(!string.IsNullOrWhiteSpace(Topic)){keywords=Short(Topic);tab=1;}
+        await LoadAsync();
+    }
+    private static string Short(string s)=>s.Length>180?s[..180]:s;
+    private async Task OpenSavedAsync()
+    {
+        if(DateOnly.TryParseExact(savedPeriod,"yyyy-MM-dd",null,System.Globalization.DateTimeStyles.None,out var d)){periodStart=d;await LoadAsync();}
+    }
+    private async Task LoadAsync()
+    {
+        if(busy)return;
+        busy=true;error=false;message=null;
+        try{var actor=(await Auth.GetAuthenticationStateAsync()).User;Apply(await Service.GetDevelopmentWorkspaceAsync(actor,periodStart));}
+        catch(Exception ex){ShowError(ex);}finally{busy=false;}
+    }
+    private void Apply(DevelopmentWorkspace data){workspace=data;periodStart=data.PeriodStart;details=DetailsEdit.From(data.State.Details);items=data.State.Items.Select(ItemEdit.From).ToList();}
+    private void UseSubject(){if(!string.IsNullOrWhiteSpace(selectedSubject))keywords=Short(selectedSubject);}
+    private void UseTopic(){if(!string.IsNullOrWhiteSpace(selectedTopic))keywords=Short(selectedTopic);}
+    private void UseInterests(){keywords=Short(details.Interests);}
+    private bool WasCompleted(string key)=>workspace?.State.Items.Any(i=>i.Key==key&&i.Status=="Completed")==true;
+    private void ClearCompletion(ItemEdit item){item.CompletedDate=null;item.CompletionNote="";item.Evidence="";}
+    private void AddManual(){if(items.Count>=60){error=true;message="A period supports 60 activities.";return;}items.Add(new());tab=0;}
+    private void AddOpportunity(DevelopmentOpportunity o)
+    {
+        if(workspace is null||items.Count>=60||items.Any(i=>i.OpportunityId==o.Id))return;
+        var date=o.EndDate??o.StartDate;
+        if(date.HasValue&&!FacultyDevelopmentRules.InPeriod(date.Value,workspace.PeriodStart))date=null;
+        items.Add(new(){OpportunityId=o.Id,Activity=o.Title,Provider=o.Provider,SourceUrl=o.SourceUrl,TargetDate=date});
+        tab=0;error=false;message="Training added to your proposed IDP. Confirm the competency, priority and target date, then save.";
+    }
+    private async Task RefreshDirectoryAsync()
+    {
+        if(busy||workspace is null)return;busy=true;error=false;message=null;
+        try{
+            var actor=(await Auth.GetAuthenticationStateAsync()).User;
+            var d=await Service.RefreshDevelopmentDirectoryAsync(actor);
+            workspace=workspace with {Providers=d.Providers,Opportunities=d.Opportunities,AsOf=FacultyDevelopmentRules.Today()};
+            message="Published catalog refreshed. Verify the official listing before registration.";
+        }catch(Exception ex){ShowError(ex);}finally{busy=false;}
+    }
+    private async Task SuggestAsync()
+    {
+        if(busy)return;busy=true;error=false;message=null;
+        try{var actor=(await Auth.GetAuthenticationStateAsync()).User;await Service.SuggestTrainingProviderAsync(actor,suggestName,suggestUrl,suggestTags);
+            suggestName=suggestUrl=suggestTags="";message="Provider suggestion submitted for administrator review.";}
+        catch(Exception ex){ShowError(ex);}finally{busy=false;}
+    }
+    private Task SaveOnlyAsync()=>SaveAsync(false);
+    private Task ExportAsync()=>SaveAsync(true);
+    private async Task SaveAsync(bool download)
+    {
+        if(busy||workspace is null)return;busy=true;error=false;message=null;
+        try{
+            if(periodStart!=workspace.PeriodStart)throw new InvalidOperationException("Load the selected period before saving.");
+            var actor=(await Auth.GetAuthenticationStateAsync()).User;
+            var saved=await Service.SaveDevelopmentPlanAsync(actor,periodStart,workspace.Revision,new(details.ToDetails(),items.Select(i=>i.ToItem()).ToList()));
+            Apply(saved);message="IDP draft saved.";
+            if(download)
+            {
+                var bytes=FacultyDevelopmentDocument.Build(saved);
+                using var stream=new MemoryStream(bytes);
+                using var reference=new DotNetStreamReference(stream);
+                await using var module=await JS.InvokeAsync<IJSObjectReference>("import","./js/ifar-download.js");
+                await module.InvokeVoidAsync("downloadIfar",$"IDP-{saved.PeriodStart:yyyy-MM-dd}-Draft.docx",reference);
+                message="IDP draft saved and editable Word report generated.";
+            }
+        }catch(Exception ex){ShowError(ex);}finally{busy=false;}
+    }
+    private void ShowError(Exception ex)
+    {
+        error=true;
+        if(ex is UnauthorizedAccessException){workspace=null;items.Clear();message="This development plan is not available to your account.";}
+        else if(ex is InvalidOperationException)message=ex.Message;
+        else{Logger.LogError(ex,"Professional development operation failed");message="Could not complete the operation. Reload and try again.";}
+    }
+}

@@ -1,0 +1,517 @@
+@page "/teacher/classofferings"
+@rendermode InteractiveServer
+
+@using System.Data
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
+
+@attribute [Authorize(Roles = "Teacher")]
+
+@inject IServiceScopeFactory ScopeFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>My Class Offerings | STRIDE</PageTitle>
+
+<h3>My Class Offerings</h3>
+
+<p class="text-muted">
+    View and manage your registered class offerings.
+</p>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        @message
+    </div>
+}
+
+@if (loading)
+{
+    <p>Loading class offerings...</p>
+}
+else if (!approvedTeacher)
+{
+    <div class="alert alert-warning">
+        An active, approved teacher account is required.
+    </div>
+}
+else
+{
+    <a href="/teacher/subjects" class="btn btn-primary mb-3">
+        Create Class Offering
+    </a>
+
+    <!-- DELETE CONFIRMATION -->
+    @if (pendingDelete is not null)
+    {
+        <div class="card border-danger mb-4">
+            <div class="card-header bg-danger text-white">
+                <strong>Confirm Deletion</strong>
+            </div>
+
+            <div class="card-body">
+                <p>Are you sure you want to delete this class offering?</p>
+
+                <ul>
+                    <li>
+                        <strong>Subject:</strong>
+                        @pendingDelete.Offering.SubjectCode -
+                        @pendingDelete.Offering.SubjectTitle
+                    </li>
+                    <li>
+                        <strong>Section:</strong>
+                        @pendingDelete.Offering.CourseYearSection
+                    </li>
+                    <li>
+                        <strong>Class Type:</strong>
+                        @pendingDelete.Offering.ClassType
+                    </li>
+                    <li>
+                        <strong>School Year:</strong>
+                        @pendingDelete.Offering.SchoolYear
+                    </li>
+                    <li>
+                        <strong>Term:</strong>
+                        @pendingDelete.Offering.Term
+                    </li>
+                </ul>
+
+                <p class="text-danger">
+                    This action cannot be undone.
+                </p>
+
+                <button type="button"
+                        class="btn btn-danger"
+                        disabled="@busy"
+                        @onclick="ConfirmDeleteAsync">
+                    @(busy ? "Deleting..." : "Yes, Delete")
+                </button>
+
+                <button type="button"
+                        class="btn btn-secondary ms-2"
+                        disabled="@busy"
+                        @onclick="CancelDelete">
+                    Cancel
+                </button>
+            </div>
+        </div>
+    }
+
+    <!-- REGISTERED CLASS OFFERINGS -->
+    <div class="card">
+        <div class="card-header">
+            <strong>My Class Offerings (@offerings.Count)</strong>
+        </div>
+
+        @if (offerings.Count == 0)
+        {
+            <div class="card-body">
+                <p class="text-muted mb-0">
+                    You have no registered class offerings yet.
+                </p>
+            </div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-bordered table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Subject Code</th>
+                            <th>Subject Title</th>
+                            <th>Section</th>
+                            <th>Type</th>
+                            <th>School Year</th>
+                            <th>Term</th>
+                            <th>Days</th>
+                            <th>Time</th>
+                            <th>Students</th>
+                            <th>Components</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        @foreach (var row in offerings)
+                        {
+                            var offering = row.Offering;
+
+                            <tr @key="offering.ClassOfferingId">
+                                <td><strong>@offering.SubjectCode</strong></td>
+                                <td>@offering.SubjectTitle</td>
+                                <td>@offering.CourseYearSection</td>
+                                <td>@offering.ClassType</td>
+                                <td>@offering.SchoolYear</td>
+                                <td>@offering.Term</td>
+                                <td>@(offering.Days ?? "Not set")</td>
+                                <td>@(offering.Time ?? "Not set")</td>
+                                <td>@row.EnrollmentCount</td>
+                                <td title="Number of enabled grading components">
+                                    @row.EnabledComponentCount
+                                </td>
+
+                                <td>
+                                    <div class="d-flex flex-wrap gap-1">
+                                        <!-- MANAGE ROSTER -->
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/roster")"
+                                           class="btn btn-sm btn-success">
+                                            Manage Roster
+                                        </a>
+
+                                        <!-- CONFIGURE GRADING -->
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/configure")"
+                                           class="btn btn-sm btn-outline-success">
+                                            Configure Grading
+                                        </a>
+
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/assessments")"
+                                           class="btn btn-sm btn-primary">
+                                            Assessments / Encode Grades
+                                        </a>
+
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/attendance")"
+                                           class="btn btn-sm btn-outline-success">
+                                            Manage Attendance
+                                        </a>
+
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/participation")"
+                                           class="btn btn-sm btn-outline-primary">
+                                            Participation Tracker
+                                        </a>
+
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/academic-risk")"
+                                           class="btn btn-sm btn-outline-danger">
+                                            Academic Risk &amp; Residency
+                                        </a>
+
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/grades")"
+                                           class="btn btn-sm btn-primary">
+                                            Overall Student Grades
+                                        </a>
+
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/backup")"
+                                           class="btn btn-sm btn-outline-success">
+                                            Backup &amp; Recovery
+                                        </a>
+
+                                        <!-- EDIT CLASS OFFERING -->
+                                        <a href="@($"/teacher/classofferings/{offering.ClassOfferingId}/edit")"
+                                           class="btn btn-sm btn-outline-primary">
+                                            Edit
+                                        </a>
+
+                                        <!-- DELETE CLASS OFFERING -->
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-danger"
+                                                disabled="@(busy || !row.CanDelete || pendingDelete is not null)"
+                                                @onclick="() => RequestDelete(row)">
+                                            Delete
+                                        </button>
+                                    </div>
+
+                                    @if (!row.CanDelete)
+                                    {
+                                        <div class="text-muted small mt-1">
+                                            @row.DeleteBlockReason
+                                        </div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private List<OfferingRow> offerings = new();
+    private OfferingRow? pendingDelete;
+
+    private bool loading = true;
+    private bool busy;
+    private bool approvedTeacher;
+    private bool isError;
+    private string? message;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    // IDENTIFY THE CURRENT APPROVED TEACHER
+    private async Task<TeacherProfile?> GetApprovedTeacherAsync(
+        ApplicationDbContext db,
+        UserManager<ApplicationUser> users)
+    {
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var principal = authState.User;
+
+        if (!principal.IsInRole("Teacher"))
+            return null;
+
+        var userId = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        if (string.IsNullOrWhiteSpace(userId))
+            return null;
+
+        // Verify the current role and account status in the database.
+        var account = await users.FindByIdAsync(userId);
+
+        if (account is null ||
+            !await users.IsInRoleAsync(account, "Teacher") ||
+            (users.SupportsUserLockout && await users.IsLockedOutAsync(account)))
+            return null;
+
+        return await db.TeacherProfiles
+            .AsNoTracking()
+            .SingleOrDefaultAsync(t =>
+                t.UserId == userId &&
+                t.ApprovalStatus == TeacherApprovalStatus.Approved &&
+                t.Department.IsActive &&
+                db.Colleges.Any(c =>
+                    c.Id == t.Department.CollegeId && c.IsActive));
+    }
+
+    // LOAD COUNTS AND DELETION PROTECTIONS
+    private static IQueryable<OfferingRow> QueryOfferings(
+        ApplicationDbContext db, int teacherId)
+    {
+        return db.ClassOfferings
+            .AsNoTracking()
+            .Where(o => o.TeacherProfileId == teacherId)
+            .Select(o => new OfferingRow
+            {
+                Offering = o,
+
+                EnrollmentCount = db.Enrollments.Count(e =>
+                    e.ClassOfferingId == o.ClassOfferingId),
+
+                ComponentCount = db.GradingComponents.Count(c =>
+                    c.ClassOfferingId == o.ClassOfferingId),
+
+                EnabledComponentCount = db.GradingComponents.Count(c =>
+                    c.ClassOfferingId == o.ClassOfferingId &&
+                    c.IsEnabled),
+
+                HasGradingRevisions = db.GradingConfigurationRevisions.Any(r =>
+                    r.ClassOfferingId == o.ClassOfferingId),
+
+                HasAttendancePolicy = db.ClassAttendancePolicies.Any(p =>
+                    p.ClassOfferingId == o.ClassOfferingId),
+
+                HasAttendanceMeetings = db.AttendanceMeetings.Any(m =>
+                    m.ClassOfferingId == o.ClassOfferingId),
+
+                HasAttendanceRecords = db.AttendanceRecords.Any(a =>
+                    a.ClassOfferingId == o.ClassOfferingId)
+            });
+    }
+
+    // LOAD TEACHER-OWNED CLASS OFFERINGS
+    private async Task LoadAsync()
+    {
+        loading = true;
+        approvedTeacher = false;
+        offerings.Clear();
+
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            var users = scope.ServiceProvider
+                .GetRequiredService<UserManager<ApplicationUser>>();
+
+            var teacher = await GetApprovedTeacherAsync(db, users);
+
+            if (teacher is null)
+                return;
+
+            offerings = await QueryOfferings(db, teacher.Id)
+                .OrderByDescending(r => r.Offering.SchoolYear)
+                .ThenBy(r => r.Offering.Term)
+                .ThenBy(r => r.Offering.SubjectCode)
+                .ThenBy(r => r.Offering.CourseYearSection)
+                .ToListAsync();
+
+            approvedTeacher = true;
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherClassOfferings")
+                .LogError(ex, "Unable to load class offerings.");
+
+            ShowMessage("Unable to load your class offerings.", true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    // REQUEST AND CANCEL DELETE CONFIRMATION
+    private void RequestDelete(OfferingRow row)
+    {
+        if (busy || loading || !approvedTeacher || !row.CanDelete)
+            return;
+
+        pendingDelete = row;
+        message = null;
+    }
+
+    private void CancelDelete()
+    {
+        if (!busy)
+            pendingDelete = null;
+    }
+
+    // CONFIRM DELETE
+    private async Task ConfirmDeleteAsync()
+    {
+        if (busy || pendingDelete is null)
+            return;
+
+        busy = true;
+        message = null;
+
+        var offeringId = pendingDelete.Offering.ClassOfferingId;
+
+        try
+        {
+            await using (var scope = ScopeFactory.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider
+                    .GetRequiredService<ApplicationDbContext>();
+
+                var users = scope.ServiceProvider
+                    .GetRequiredService<UserManager<ApplicationUser>>();
+
+                // Recheck role, ownership and dependent records
+                // inside the same database transaction.
+                await using var transaction =
+                    await db.Database.BeginTransactionAsync(
+                        IsolationLevel.Serializable);
+
+                var teacher = await GetApprovedTeacherAsync(db, users);
+
+                if (teacher is null)
+                    throw new UnauthorizedAccessException();
+
+                var row = await QueryOfferings(db, teacher.Id)
+                    .SingleOrDefaultAsync(r =>
+                        r.Offering.ClassOfferingId == offeringId);
+
+                if (row is null)
+                    throw new DeleteRuleException(
+                        "The class offering was not found or is unavailable.");
+
+                if (!row.CanDelete)
+                    throw new DeleteRuleException(
+                        row.DeleteBlockReason ?? "Academic records exist.");
+
+                // Delete only an empty class owned by the approved teacher.
+                db.ClassOfferings.Remove(row.Offering);
+
+                await db.SaveChangesAsync();
+                await transaction.CommitAsync();
+            }
+
+            pendingDelete = null;
+
+            ShowMessage("Class offering successfully deleted.", false);
+            await LoadAsync();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            pendingDelete = null;
+            offerings.Clear();
+            approvedTeacher = false;
+
+            ShowMessage(
+                "Your teacher account is no longer approved or available.",
+                true);
+        }
+        catch (DeleteRuleException ex)
+        {
+            pendingDelete = null;
+            await LoadAsync();
+            ShowMessage(ex.Message, true);
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherClassOfferings")
+                .LogError(ex, "Unable to delete class offering {OfferingId}.", offeringId);
+
+            pendingDelete = null;
+            await LoadAsync();
+
+            ShowMessage(
+                "Unable to delete the class offering. " +
+                "It may be associated with existing academic records.",
+                true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+        isError = error;
+    }
+
+    // CLASS OFFERING DISPLAY MODEL
+    private sealed class OfferingRow
+    {
+        public ClassOffering Offering { get; set; } = null!;
+
+        public int EnrollmentCount { get; set; }
+        public int ComponentCount { get; set; }
+        public int EnabledComponentCount { get; set; }
+
+        public bool HasGradingRevisions { get; set; }
+        public bool HasAttendancePolicy { get; set; }
+        public bool HasAttendanceMeetings { get; set; }
+        public bool HasAttendanceRecords { get; set; }
+
+        public bool CanDelete =>
+            EnrollmentCount == 0 &&
+            ComponentCount == 0 &&
+            !HasGradingRevisions &&
+            !HasAttendancePolicy &&
+            !HasAttendanceMeetings &&
+            !HasAttendanceRecords;
+
+        public string? DeleteBlockReason =>
+            EnrollmentCount > 0
+                ? "Contains enrolled students."
+                : ComponentCount > 0
+                    ? "Contains grading components."
+                    : HasGradingRevisions
+                        ? "Contains grading configuration history."
+                        : HasAttendanceRecords || HasAttendanceMeetings
+                            ? "Contains attendance records or meetings."
+                            : HasAttendancePolicy
+                                ? "An attendance policy is already assigned."
+                                : null;
+    }
+
+    private sealed class DeleteRuleException : Exception
+    {
+        public DeleteRuleException(string message) : base(message) { }
+    }
+}

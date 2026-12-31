@@ -1,0 +1,248 @@
+@page "/teacher/classofferings/{Id:int}/backup"
+@rendermode InteractiveServer
+@using System.IO
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.Extensions.Logging
+@using Microsoft.JSInterop
+@using GradeProgressMonitoring.Services
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthState
+@inject IJSRuntime JS
+@inject ILogger<TeacherClassBackup> Logger
+
+<PageTitle>Class Backup and Recovery | STRIDE</PageTitle>
+
+<div class="mb-3">
+    <a class="btn btn-sm btn-outline-secondary" href="/teacher/classofferings">Back to My Class Offerings</a>
+    <a class="btn btn-sm btn-outline-secondary ms-1" href="@($"/teacher/classofferings/{Id}/grades")">Overall Student Grades</a>
+</div>
+<h3>Class Backup and Recovery</h3>
+@if (!string.IsNullOrWhiteSpace(error))
+{
+    <div class="alert alert-warning" role="alert">@error</div>
+}
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert alert-success" role="status">@message</div>
+}
+@if (loading)
+{
+    <p>Checking class backup status…</p>
+}
+else if (info is not null)
+{
+    <div class="mb-3"><strong>@info.Class.SubjectCode</strong> — @info.Class.SubjectTitle
+        <div class="text-muted small">@info.Class.Section · @info.Class.Term / @info.Class.SchoolYear</div>
+    </div>
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Students</div><h4 class="mb-0">@info.Students</h4></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Recorded scores</div><h4 class="mb-0">@info.Scores</h4></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Attendance records</div><h4 class="mb-0">@info.Attendance</h4></div></div></div>
+        <div class="col-6 col-lg-3"><div class="card h-100"><div class="card-body"><div class="small text-muted">Participation events</div><h4 class="mb-0">@info.Participation</h4></div></div></div>
+    </div>
+    <section class="card mb-3">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <strong>Download class backup</strong>
+            @if (!historyReady)
+            { <span class="badge bg-secondary">Checking this browser</span> }
+            else if (history.Count == 0)
+            { <span class="badge bg-secondary">No download recorded in this browser</span> }
+            else if (history[0].Fingerprint == info.Fingerprint)
+            { <span class="badge bg-success">Latest snapshot requested</span> }
+            else
+            { <span class="badge bg-warning text-dark">Changes since last download</span> }
+        </div>
+        <div class="card-body">
+            <p>One ZIP for this class includes <strong>Gradebook.xlsx</strong> (recorded grades, offline formula-based gradebook, rubric entries, attendance and participation references) and a machine-readable <strong>.gpmsbackup</strong> snapshot.</p>
+            <p class="small text-muted">Keep the file in secure local storage. The browser records only download requests and fingerprints, not proof that the file was retained. Check your Downloads folder after every backup.</p>
+            @if (info.HasLegacyEvidence)
+            {
+                <div class="alert alert-warning small">Legacy score evidence exists. It is not converted or restored by this update. Preserve the original records separately.</div>
+            }
+            <button type="button" class="btn btn-primary" @onclick="DownloadAsync" disabled="@busy">@(busy ? "Working…" : "Download complete class backup")</button>
+            <button type="button" class="btn btn-outline-secondary ms-2" @onclick="RefreshAsync" disabled="@busy">Refresh status</button>
+        </div>
+    </section>
+    <section class="card mb-3">
+        <div class="card-header"><strong>Recover missing scores from this class</strong></div>
+        <div class="card-body">
+            <p>Extract the .gpmsbackup file from the downloaded ZIP. The preview checks the exact class, active approved configuration, roster and assessment setup. Only missing scores for open, eligible assessments can be re-entered. Existing scores, links, attendance, participation and approvals are never overwritten.</p>
+            <InputFile OnChange="SelectFileAsync" accept=".gpmsbackup" disabled="@busy" class="form-control mb-2" />
+            @if (preview is not null)
+            {
+                <div class="d-flex flex-wrap gap-2 mb-2">
+                    <span class="badge bg-success">@preview.Available eligible</span>
+                    <span class="badge bg-secondary">@preview.Existing existing — preserved</span>
+                    <span class="badge bg-warning text-dark">@preview.Blocked blocked</span>
+                </div>
+                <p class="small text-muted">Snapshot: @preview.CreatedUtc.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd hh:mm tt") PH</p>
+                <div class="table-responsive" style="max-height: 45vh; overflow: auto;">
+                    <table class="table table-sm table-striped">
+                        <thead><tr><th>Student</th><th>Assessment</th><th>Recovery action</th></tr></thead>
+                        <tbody>
+                            @foreach (var row in preview.Rows)
+                            {
+                                <tr><td>@row.Student</td><td>@row.Assessment</td><td class="@(row.Eligible ? "text-success" : "text-muted")">@row.Status</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (preview.Available > 0)
+                {
+                    <div class="form-check my-3">
+                        <input id="recover-confirm" type="checkbox" class="form-check-input" @bind="confirmed" />
+                        <label for="recover-confirm" class="form-check-label">I verified these archived scores. Re-enter missing scores as new teacher records with the current timestamp.</label>
+                    </div>
+                    <button type="button" class="btn btn-success" disabled="@(busy || !confirmed)" @onclick="RecoverAsync">Recover eligible missing scores</button>
+                }
+            }
+            <p class="small text-muted mt-3 mb-0">For a lost class offering, missing roster, or lost approval/attendance history, retain this archive and ask the authorized institutional recovery administrator to rebuild the records. This page cannot recreate approved history.</p>
+        </div>
+    </section>
+    <section class="card">
+        <div class="card-header"><strong>Recent download requests on this browser</strong></div>
+        <div class="card-body">
+            @if (history.Count == 0)
+            {
+                <p class="text-muted mb-0">No recorded requests on this browser.</p>
+            }
+            else
+            {
+                <table class="table table-sm mb-0">
+                    <thead><tr><th>Snapshot time (PH)</th><th>Status</th></tr></thead>
+                    <tbody>
+                    @foreach (var h in history)
+                    {
+                        <tr><td>@DisplayTime(h.CreatedUtc)</td><td>@(h.Fingerprint == info.Fingerprint ? "Matches current snapshot" : "Earlier snapshot")</td></tr>
+                    }
+                    </tbody>
+                </table>
+            }
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private TeacherAssessmentService.BackupInfo? info;
+    private TeacherAssessmentService.RecoveryPreview? preview;
+    private byte[]? recoveryFile;
+    private bool loading = true, busy, confirmed, historyReady;
+    private string? error, message;
+    private List<DownloadHistory> history = new();
+    private sealed record DownloadHistory(string Fingerprint, string CreatedUtc);
+    private int generation;
+
+    protected override Task OnParametersSetAsync() => RefreshAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (info is null || historyReady) return;
+        int current = generation;
+        try
+        {
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/class-backup.js");
+            var result = await module.InvokeAsync<List<DownloadHistory>>("history", info.BrowserKey);
+            if (current == generation) history = result;
+        }
+        catch (Exception) { if (current == generation) history.Clear(); }
+        finally
+        {
+            if (current == generation) { historyReady = true; StateHasChanged(); }
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        int current = ++generation;
+        int classId = Id;
+        loading = true; info = null; error = null; preview = null; recoveryFile = null; confirmed = false;
+        history.Clear(); historyReady = false;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var result = await AssessmentService.GetClassBackupInfoAsync(actor, classId);
+            if (current == generation) info = result;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not load class backup info for {ClassId}", classId);
+            if (current == generation) error = "Class backup is unavailable or the records require review.";
+        }
+        finally { if (current == generation) loading = false; }
+    }
+
+    private async Task DownloadAsync()
+    {
+        if (busy || info is null) return;
+        busy = true; error = message = null; int current = generation;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var file = await AssessmentService.DownloadClassBackupAsync(actor, Id);
+            if (current != generation) return;
+            using var stream = new MemoryStream(file.Bytes);
+            using var reference = new DotNetStreamReference(stream);
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/class-backup.js");
+            var marked = await module.InvokeAsync<bool>("downloadBackup",file.Filename,reference,file.BrowserKey,file.Fingerprint,file.CreatedUtc.ToString("O"));
+            await RefreshAsync();
+            message = marked ? "Download requested. Confirm the ZIP was saved." : "Download requested. Browser history was unavailable; verify the ZIP.";
+            if (file.SnapshotOnly) error = "This download includes the recovery snapshot and verified grade report, but offline formulas were unavailable for this class." ;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Class backup download failed for {ClassId}", Id);
+            error = "Unable to download the backup. Refresh and try again.";
+        }
+        finally { busy = false; }
+    }
+    private async Task SelectFileAsync(InputFileChangeEventArgs args)
+    {
+        if (busy || info is null) return;
+        busy = true; preview = null; recoveryFile = null; confirmed = false; error = message = null;
+        int current = generation;
+        try
+        {
+            await using var source = args.File.OpenReadStream(TeacherAssessmentService.ClassBackupMaxBytes);
+            using var ms = new MemoryStream();
+            await source.CopyToAsync(ms);
+            var bytes = ms.ToArray();
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var result = await AssessmentService.PreviewClassRecoveryAsync(actor, Id, bytes);
+            if (current == generation) { preview = result; recoveryFile = bytes; }
+        }
+        catch (InvalidOperationException ex) { if (current == generation) error = ex.Message; }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Recovery preview failed for {ClassId}", Id);
+            if (current == generation) error = "Unable to read this recovery file.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task RecoverAsync()
+    {
+        if (busy || preview is null || recoveryFile is null || !confirmed || preview.Available == 0) return;
+        busy = true; error = message = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            int saved = await AssessmentService.RecoverMissingClassScoresAsync(actor, Id, recoveryFile, preview.Digest, preview.PlanDigest);
+            await RefreshAsync();
+            message = $"Recovered {saved} missing score(s). Existing records were not changed. Download a fresh class backup.";
+        }
+        catch (InvalidOperationException ex) { error = ex.Message; preview = null; recoveryFile = null; confirmed = false; }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Recovery failed for {ClassId}", Id);
+            error = "Recovery could not complete. Refresh and check the scores before retrying.";
+            preview = null; recoveryFile = null; confirmed = false;
+        }
+        finally { busy = false; }
+    }
+    private static string DisplayTime(string value) =>
+        DateTimeOffset.TryParse(value, out var time) ? time.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd hh:mm tt") : "Unknown";
+}

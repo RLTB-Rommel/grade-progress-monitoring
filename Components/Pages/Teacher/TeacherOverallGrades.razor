@@ -1,0 +1,371 @@
+@page "/teacher/classofferings/{Id:int}/grades"
+@rendermode InteractiveServer
+@using System.Globalization
+@using System.IO
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using Microsoft.JSInterop
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthState
+@inject IJSRuntime JS
+@inject ILogger<TeacherOverallGrades> Logger
+
+<PageTitle>Overall Student Grades | STRIDE</PageTitle>
+
+<style>
+    .og { color: #203447; }
+    .og .og-card { border: 1px solid #dde4eb; border-radius: .75rem; background: #fff; padding: 1rem; height: 100%; }
+    .og .og-label { color: #546679; font-size: .85rem; font-weight: 600; }
+    .og .og-value { font-size: 1.75rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .og .og-muted { color: #596d7c; }
+    .og .og-table-wrap { max-height: 70vh; overflow: auto; border: 1px solid #dde4eb; border-radius: .75rem; }
+    .og .og-table { margin: 0; width: 100%; min-width: 850px; }
+    .og .og-table > thead > tr > th { position: sticky; top: 0; z-index: 1; background: #eef3f8; color: #344e64; padding: .8rem .65rem; font-size: .83rem; vertical-align: middle; white-space: nowrap; }
+    .og .og-table > tbody > tr > td { vertical-align: middle; padding: .7rem .65rem; font-size: .9rem; }
+    .og .og-number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .og .og-student { min-width: 180px; }
+    .og .og-chip { display: inline-block; border-radius: .35rem; padding: .3rem .5rem; font-size: .77rem; font-weight: 650; }
+    .og .og-pass { color: #16633c; background: #e2f3e9; }
+    .og .og-risk { color: #9b2934; background: #fdebed; }
+    .og .og-unknown { color: #415971; background: #edf1f5; }
+    .og .og-detail { background: #f7f9fc; }
+    .og .og-detail table { font-size: .87rem; }
+    .og .og-detail th { white-space: nowrap; }
+</style>
+
+<div class="og">
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+        <div>
+            <a href="/teacher/classofferings" class="text-decoration-none small">← My Class Offerings</a>
+            <h3 class="mt-2 mb-1">Overall Student Grades</h3>
+            @if (data is not null)
+            {
+                <div><strong>@data.Offering.SubjectCode</strong> — @data.Offering.SubjectTitle</div>
+                <div class="og-muted">@data.Offering.CourseYearSection · @data.Offering.ClassType · @data.Offering.Term / @data.Offering.SchoolYear</div>
+                <div class="small og-muted mt-1">
+                    @data.ConfigurationStatus
+                    @if (data.RevisionNumber.HasValue)
+                    {
+                        <span> · Revision @data.RevisionNumber</span>
+                    }
+                </div>
+            }
+        </div>
+        <div class="d-flex gap-2 flex-wrap">
+            <a class="btn btn-outline-secondary btn-sm" href="@($"/teacher/classofferings/{Id}/assessments")">Assessments</a>
+            <a class="btn btn-outline-secondary btn-sm" href="@($"/teacher/classofferings/{Id}/academic-risk")">Academic Risk</a>
+            <a class="btn btn-outline-success btn-sm" href="@($"/teacher/classofferings/{Id}/backup")">Backup &amp; Recovery</a>
+            <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(loading || exporting || detailLoading)" @onclick="RefreshAsync">Refresh</button>
+            <button type="button" class="btn btn-success btn-sm" disabled="@(loading || exporting || detailLoading || data is null || Rows().Count == 0)" @onclick="ExportAsync">
+                @(exporting ? "Preparing…" : "Export displayed rows to Excel")
+            </button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(error))
+    {
+        <div class="alert alert-warning" role="alert">@error</div>
+    }
+    @if (loading)
+    {
+        <div role="status" class="og-muted">Loading verified grades…</div>
+    }
+    @if (data is not null && !loading)
+    {
+        var rows = Rows();
+        var passing = data.Students.Count(r => r.Grade?.IsPassing == true);
+        var atRisk = data.Students.Count(r => r.Grade?.IsPassing == false);
+        var available = data.Students.Where(r => r.Standing.HasValue).ToList();
+        decimal? average = available.Count == 0 ? null : available.Average(r => r.Standing!.Value);
+
+        <div class="row g-2 mb-3">
+            <div class="col-6 col-lg"><div class="og-card"><div class="og-label">Students</div><div class="og-value">@data.Students.Count</div></div></div>
+            <div class="col-6 col-lg"><div class="og-card"><div class="og-label">Currently passing</div><div class="og-value text-success">@passing</div></div></div>
+            <div class="col-6 col-lg"><div class="og-card"><div class="og-label">At risk / failing</div><div class="og-value text-danger">@atRisk</div></div></div>
+            <div class="col-6 col-lg"><div class="og-card"><div class="og-label">No standing / scale</div><div class="og-value">@(data.Students.Count - passing - atRisk)</div></div></div>
+            <div class="col-12 col-lg"><div class="og-card"><div class="og-label">Class average</div><div class="og-value">@Pct(average)</div><div class="small og-muted">@available.Count with standing</div></div></div>
+        </div>
+        <p class="og-muted small mb-3">
+            Provisional grades use recorded scores, approved transmutation, weights and grade scale.
+            The assessed weight shows how much of the approved component weight has usable scores.
+            Ungraded components and unused weeks are not zeros. Attendance monitoring is separate;
+            its grading column stays blank until numeric attendance grading is supported.
+        </p>
+
+        <div class="row g-2 align-items-end mb-3">
+            <div class="col-md-5">
+                <label class="form-label small" for="og-search">Find student</label>
+                <input id="og-search" class="form-control" placeholder="Student name, number or section" @bind="search" @bind:event="oninput" disabled="@exporting" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small" for="og-status">Status</label>
+                <select id="og-status" class="form-select" @bind="filter" disabled="@exporting">
+                    <option value="all">All students</option>
+                    <option value="pass">Passing</option>
+                    <option value="risk">At risk / failing</option>
+                    <option value="none">No standing / scale</option>
+                    <option value="unlinked">Not linked</option>
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small" for="og-sort">Sort by</label>
+                <select id="og-sort" class="form-select" @bind="sort" disabled="@exporting">
+                    <option value="name">Name A–Z</option>
+                    <option value="name-desc">Name Z–A</option>
+                    <option value="grade-desc">Grade, highest first</option>
+                    <option value="grade-asc">Grade, lowest first</option>
+                </select>
+            </div>
+            <div class="col-md-1"><button type="button" class="btn btn-outline-secondary w-100" @onclick="Reset" disabled="@exporting">Reset</button></div>
+        </div>
+        <div class="d-flex justify-content-between flex-wrap gap-2 small og-muted mb-2">
+            <span>Showing @rows.Count of @data.Students.Count students</span>
+            <span>Updated @data.AsOf.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd hh:mm tt") PH</span>
+        </div>
+
+        <div class="og-table-wrap" tabindex="0" aria-label="Class-wide grades, scroll horizontally for more components">
+            <table class="table table-hover og-table">
+                <thead><tr>
+                    <th scope="col">Student no.</th><th scope="col">Student name</th><th scope="col">Section</th>
+                    @foreach (var component in data.Components)
+                    {
+                        <th scope="col" class="text-end">@component.Name <span class="d-block fw-normal">@Pct(component.Weight)</span></th>
+                    }
+                    <th scope="col" class="text-end">Running grade</th>
+                    <th scope="col" class="text-end">Equivalent</th>
+                    <th scope="col">Remarks</th>
+                    <th scope="col" class="text-end">Assessed weight</th>
+                    <th scope="col">Action</th>
+                </tr></thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        <tr @key="row.EnrollmentId">
+                            <td class="text-nowrap">@row.StudentNo</td>
+                            <td class="og-student"><strong>@row.StudentName</strong>
+                                @if (!row.Linked)
+                                {
+                                    <div class="small og-muted">Not linked</div>
+                                }
+                            </td>
+                            <td class="text-nowrap">@row.Section</td>
+                            @foreach (var component in data.Components)
+                            {
+                                <td class="og-number">@Pct(row.ComponentPercent(component.Type))</td>
+                            }
+                            <td class="og-number fw-bold">@Pct(row.Standing)</td>
+                            <td class="og-number fw-semibold">@(row.Grade?.GradeEquivalent ?? "—")</td>
+                            <td><span class="og-chip @Tone(row)">@row.Remarks</span></td>
+                            <td class="og-number">@Pct(row.AssessedWeight)</td>
+                            <td><button type="button" class="btn btn-outline-primary btn-sm text-nowrap"
+                                        disabled="@(exporting || detailLoading)" @onclick="() => ToggleDetailsAsync(row.EnrollmentId)">
+                                @(selected == row.EnrollmentId ? "Hide details" : "View details")</button></td>
+                        </tr>
+                        @if (selected == row.EnrollmentId && detailLoading)
+                        {
+                            <tr><td colspan="@(8 + data.Components.Count)" class="og-detail p-3" role="status">Loading grade details…</td></tr>
+                        }
+                        else if (selected == row.EnrollmentId && data.DetailEnrollmentId == row.EnrollmentId)
+                        {
+                            <tr><td colspan="@(8 + data.Components.Count)" class="og-detail p-3">
+                                <h5>@row.StudentName — Grade details</h5>
+                                <div class="small og-muted mb-3">@row.Remarks · Assessed weight @Pct(row.AssessedWeight)</div>
+                                <div class="table-responsive">
+                                    <table class="table table-sm mb-3">
+                                        <thead><tr><th>Component</th><th class="text-end">Weight</th><th class="text-end">Current %</th><th class="text-end">Contribution (points)</th></tr></thead>
+                                        <tbody>
+                                            @foreach (var c in data.Components)
+                                            {
+                                                var computed = row.Grade?.Components.FirstOrDefault(v => v.ComponentType == c.Type);
+                                                <tr><td>@c.Name</td><td class="og-number">@Pct(c.Weight)</td>
+                                                    <td class="og-number">@Pct(computed?.Percentage)</td>
+                                                    <td class="og-number">@Num(computed?.WeightedContribution)</td></tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <h6>Recorded assessments</h6>
+                                @if (data.Details.Count == 0)
+                                {
+                                    <p class="small og-muted mb-0">No verified assessment details are available.</p>
+                                }
+                                else
+                                {
+                                    <div class="table-responsive"><table class="table table-sm mb-0">
+                                        <thead><tr><th>Component / activity</th><th class="text-end">Net score</th><th class="text-end">Out of</th><th class="text-end">Computed %</th><th>Status</th></tr></thead>
+                                        <tbody>
+                                        @foreach (var item in data.Details)
+                                        {
+                                            <tr>
+                                                <td>
+                                                    <div class="small og-muted">@data.Components.First(c => c.Type == item.Type).Name · @item.Label</div>
+                                                    @if (!string.IsNullOrWhiteSpace(item.Title)) { <strong>@item.Title</strong> }
+                                                    @if (item.Rubric.Count > 0)
+                                                    {
+                                                        <details><summary>Rubric criteria</summary>
+                                                            <table class="table table-borderless table-sm w-auto mb-0">
+                                                                @foreach (var criterion in item.Rubric)
+                                                                {
+                                                                    <tr><td>@criterion.Name</td><td class="og-number">@Num(criterion.Score) / @Num(criterion.Maximum)</td></tr>
+                                                                }
+                                                            </table>
+                                                        </details>
+                                                    }
+                                                </td>
+                                                <td class="og-number">
+                                                    <strong>@Num(item.NetScore)</strong>
+                                                    @if (item.NetScore.HasValue)
+                                                    {
+                                                        <div class="small og-muted">Earned @Num(item.Earned)</div>
+                                                        <div class="small og-muted">Deduction @Num(item.Deduction)</div>
+                                                        <div class="small og-muted">Days late @item.DaysLate</div>
+                                                    }
+                                                </td>
+                                                <td class="og-number">@Num(item.Maximum)</td><td class="og-number">@Pct(item.Percent)</td><td>@item.Status</td>
+                                            </tr>
+                                        }
+                                        </tbody>
+                                    </table></div>
+                                }
+                            </td></tr>
+                        }
+                    }
+                    @if (rows.Count == 0)
+                    {
+                        <tr><td colspan="@(8 + data.Components.Count)" class="text-center og-muted py-4">No matching students.</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <p class="small og-muted mt-2">Component contributions are based on approved weights before provisional normalization. Passing status uses the unrounded approved grade scale. This is not an official final grade.</p>
+    }
+</div>
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private TeacherAssessmentService.OverallGradesPageData? data;
+    private string search = "", filter = "all", sort = "name";
+    private string? error;
+    private int? selected;
+    private bool loading = true, exporting, detailLoading;
+    private int generation;
+    protected override Task OnParametersSetAsync()
+    {
+        selected = null;
+        Reset();
+        return RefreshAsync();
+    }
+    private void Reset() { search = ""; filter = "all"; sort = "name"; }
+    private async Task RefreshAsync()
+    {
+        int request = ++generation, classId = Id;
+        loading = true;
+        detailLoading = false;
+        error = null;
+        data = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var loaded = await AssessmentService.GetOverallGradesAsync(actor, classId, selected);
+            if (request == generation) data = loaded;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (request == generation) error = "This class or enrollment is unavailable to your account.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Overall grades could not be loaded for class {ClassId}", classId);
+            if (request == generation) error = "Unable to load verified class grades. Refresh or check the server log.";
+        }
+        finally { if (request == generation) loading = false; }
+    }
+    private async Task ToggleDetailsAsync(int id)
+    {
+        if (loading || exporting || detailLoading) return;
+        if (selected == id) { selected = null; return; }
+        selected = id;
+        detailLoading = true;
+        error = null;
+        int request = ++generation, classId = Id;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var fresh = await AssessmentService.GetOverallGradesAsync(actor, classId, id);
+            if (request == generation) data = fresh;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (request == generation) { data = null; selected = null; error = "This class or enrollment is no longer available."; }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Grade details could not be loaded for class {ClassId}", classId);
+            if (request == generation) { selected = null; error = "Unable to load the selected student's details."; }
+        }
+        finally { if (request == generation) detailLoading = false; }
+    }
+    private List<TeacherAssessmentService.OverallGradeRow> Rows() => Rows(data);
+    private List<TeacherAssessmentService.OverallGradeRow> Rows(TeacherAssessmentService.OverallGradesPageData? source)
+    {
+        if (source is null) return new();
+        var q = source.Students.Where(r =>
+            (string.IsNullOrWhiteSpace(search) ||
+                r.StudentName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                r.StudentNo.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                r.Section.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+            (filter switch {
+                "pass" => r.Grade?.IsPassing == true,
+                "risk" => r.Grade?.IsPassing == false,
+                "none" => r.Grade?.IsPassing is null,
+                "unlinked" => !r.Linked,
+                _ => true
+            }));
+        var ordered = sort switch
+        {
+            "name-desc" => q.OrderByDescending(r => r.StudentName, StringComparer.OrdinalIgnoreCase),
+            "grade-desc" => q.OrderBy(r => !r.Standing.HasValue).ThenByDescending(r => r.Standing).ThenBy(r => r.StudentName, StringComparer.OrdinalIgnoreCase),
+            "grade-asc" => q.OrderBy(r => !r.Standing.HasValue).ThenBy(r => r.Standing).ThenBy(r => r.StudentName, StringComparer.OrdinalIgnoreCase),
+            _ => q.OrderBy(r => r.StudentName, StringComparer.OrdinalIgnoreCase)
+        };
+        return ordered.ThenBy(r => r.StudentNo, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+    private async Task ExportAsync()
+    {
+        if (loading || exporting || detailLoading || data is null) return;
+        exporting = true;
+        error = null;
+        int classId = Id, request = generation;
+        try
+        {
+            // Recheck live role, approval and class ownership on every export.
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var fresh = await AssessmentService.GetOverallGradesAsync(actor, classId, includeExportDetails: true);
+            if (request != generation || classId != Id) return;
+            var rows = Rows(fresh);
+            if (rows.Count == 0) { error = "There are no matching rows to export."; return; }
+            var bytes = OverallGradesWorkbook.Build(fresh, rows);
+            using var stream = new MemoryStream(bytes);
+            using var reference = new DotNetStreamReference(stream);
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/overall-grades.js");
+            await module.InvokeVoidAsync("downloadWorkbook", $"Class-{classId}-ProvisionalGrades-{fresh.AsOf:yyyyMMdd-HHmmss}.xlsx", reference);
+        }
+        catch (UnauthorizedAccessException) { data = null; error = "This class is no longer available to your account."; }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Overall grades export failed for class {ClassId}", classId);
+            error = "Export failed. Refresh and try again.";
+        }
+        finally { exporting = false; }
+    }
+    private static string Pct(decimal? value) => value.HasValue ? value.Value.ToString("0.##", CultureInfo.InvariantCulture) + "%" : "—";
+    private static string Num(decimal? value) => value?.ToString("0.##", CultureInfo.InvariantCulture) ?? "—";
+    private static string Tone(TeacherAssessmentService.OverallGradeRow row) => row.Grade?.IsPassing switch
+    {
+        true => "og-pass", false => "og-risk", _ => "og-unknown"
+    };
+}

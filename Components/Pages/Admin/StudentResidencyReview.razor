@@ -1,0 +1,310 @@
+@page "/admin/student-residency"
+@rendermode InteractiveServer
+
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+
+@attribute [Authorize(Roles = "Admin")]
+@inject TeacherAssessmentService AssessmentService
+@inject StudentAcademicProfileService ProfileService
+@inject AuthenticationStateProvider AuthState
+@inject ILogger<StudentResidencyReview> Logger
+
+<PageTitle>Student Residency Review | STRIDE</PageTitle>
+
+<h3 class="mb-1">Student Residency Review</h3>
+<p class="text-muted">Record registrar-verified maximum residency dates for linked student accounts. Teachers see only the residency indicator for their own enrolled students.</p>
+
+<div class="alert alert-info">
+    Verify the applicable residency rule and the student's actual admission and eligibility dates with the University Registrar.
+    Approved leaves, transfers, readmission and institutional exceptions must be reflected in the verified individual last eligible date.
+    No dates or eligibility limits are inferred from the student number or a self-reported profile.
+</div>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-warning" : "alert-success")" role="status">@message</div>
+}
+
+<div class="card mb-3">
+    <div class="card-header fw-semibold">Find linked student</div>
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-8">
+                <label class="form-label" for="residency-number">Exact institutional student number</label>
+                <input class="form-control" id="residency-number" maxlength="100" @bind="searchNumber" @bind:event="oninput" disabled="@busy" />
+            </div>
+            <div class="col-md-4">
+                <button type="button" class="btn btn-primary" disabled="@(busy || string.IsNullOrWhiteSpace(searchNumber))" @onclick="SearchAsync">Find student</button>
+            </div>
+        </div>
+        @if (data is not null)
+        {
+            <div class="mt-3"><strong>@data.StudentName</strong> · @data.StudentNumber</div>
+            <p class="small text-muted mb-0">Verify this identity against the official registrar record before saving.</p>
+        }
+    </div>
+</div>
+
+@if (data is not null)
+{
+    var latest = data.History.FirstOrDefault();
+    <div class="card mb-3">
+        <div class="card-header d-flex justify-content-between flex-wrap gap-2">
+            <strong>Student's academic profile</strong>
+            <span class="badge text-bg-secondary">Self-reported only</span>
+        </div>
+        <div class="card-body">
+            @if (reportedProfile is { } report)
+            {
+                <div class="row g-2">
+                    <div class="col-md-6"><small class="text-muted">Reported program</small><div>@report.ProgramLabel</div></div>
+                    <div class="col-md-6"><small class="text-muted">Reported first admission</small><div>@StudentAcademicProfileService.FormatSchoolYear(report.FirstAdmissionYear) · @report.FirstAdmissionTerm</div></div>
+                    <div class="col-md-3"><small class="text-muted">Exact date if supplied</small><div>@(report.FirstAdmissionDate?.ToString("yyyy-MM-dd") ?? "Not supplied")</div></div>
+                    <div class="col-md-3"><small class="text-muted">Shifted program?</small><div>@report.ShiftedProgram</div></div>
+                    <div class="col-md-3"><small class="text-muted">Interrupted studies?</small><div>@report.InterruptedStudies</div></div>
+                    <div class="col-md-3"><small class="text-muted">Admission route</small><div>@report.EntryRoute</div></div>
+                </div>
+                <div class="small text-muted mt-2">Submitted @StudentAcademicProfileService.FormatPhilippineTime(report.SubmittedAtUtc) PH · Revision @report.Revision</div>
+            }
+            else
+            {
+                <p class="text-muted mb-1">@profileMessage</p>
+            }
+            <p class="small mb-0 mt-2">Use this for follow-up only. It does not prefill or replace verified records below. <a href="/admin/student-academic-profiles">Open profile lookup</a>.</p>
+        </div>
+    </div>
+    <div class="card mb-3">
+        <div class="card-header fw-semibold">@(latest is null ? "Record verified residency" : "Record a revised verification")</div>
+        <div class="card-body">
+            @if (latest is { Withdrawn: false })
+            {
+                <div class="alert alert-info py-2">
+                    Current verified last eligible date: <strong>@latest.LastEligibleDate.ToString("yyyy-MM-dd")</strong>.
+                    Revision @latest.Revision · Verified @latest.VerifiedOn.ToString("yyyy-MM-dd").
+                </div>
+            }
+            else if (latest?.Withdrawn == true)
+            {
+                <div class="alert alert-warning py-2">Previous verification withdrawn. Teachers see "Needs registrar verification" until a new record is verified.</div>
+            }
+
+            <div class="row g-3">
+                <div class="col-lg-8">
+                    <label class="form-label" for="residency-program">Official enrolled program</label>
+                    <input class="form-control" id="residency-program" @bind="program" @bind:event="oninput" maxlength="150" disabled="@busy" placeholder="As shown in the registrar record" />
+                </div>
+                <div class="col-lg-4">
+                    <label class="form-label" for="residency-years">Verified maximum years</label>
+                    <input type="number" class="form-control" id="residency-years" min="1" max="50" @bind="maximumYears" disabled="@busy" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="residency-admission">Official first admission date</label>
+                    <input type="date" class="form-control" id="residency-admission" @bind="firstAdmission" @bind:format="yyyy-MM-dd" disabled="@busy" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="residency-deadline">Verified last eligible date</label>
+                    <input type="date" class="form-control" id="residency-deadline" @bind="lastEligible" @bind:format="yyyy-MM-dd" disabled="@busy" />
+                    <div class="form-text">Individual date confirmed by the registrar, including approved adjustments.</div>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="residency-verified">Date of registrar verification</label>
+                    <input type="date" class="form-control" id="residency-verified" @bind="verifiedOn" @bind:format="yyyy-MM-dd" disabled="@busy" />
+                </div>
+                <div class="col-12">
+                    <label class="form-label" for="residency-reference">Official policy and registrar record reference</label>
+                    <textarea class="form-control" id="residency-reference" rows="3" maxlength="1000" @bind="reference" @bind:event="oninput" disabled="@busy" placeholder="Policy / approval reference and verified record reference (do not enter sensitive supporting details)"></textarea>
+                </div>
+                @if (latest is not null)
+                {
+                    <div class="col-12">
+                        <label class="form-label" for="residency-reason">Revision or withdrawal reason (required)</label>
+                        <textarea id="residency-reason" class="form-control" maxlength="500" rows="2" @bind="reason" @bind:event="oninput" disabled="@busy"></textarea>
+                    </div>
+                }
+                <div class="col-12">
+                    <div class="form-check">
+                        <input type="checkbox" class="form-check-input" id="residency-confirmed" @bind="confirmed" disabled="@busy" />
+                        <label class="form-check-label" for="residency-confirmed">I have checked the controlling policy and the student's actual registrar-confirmed dates and identity.</label>
+                    </div>
+                </div>
+            </div>
+            <div class="d-flex flex-wrap gap-2 mt-3">
+                <button type="button" class="btn btn-primary" disabled="@(busy || !CanSave)" @onclick="() => SaveAsync(false)">Save verified record</button>
+                @if (latest is { Withdrawn: false })
+                {
+                    @if (!confirmWithdrawal)
+                    {
+                        <button type="button" class="btn btn-outline-danger" disabled="@(busy || string.IsNullOrWhiteSpace(reason))" @onclick="() => confirmWithdrawal = true">Withdraw verification</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-danger" disabled="@(busy || string.IsNullOrWhiteSpace(reason))" @onclick="() => SaveAsync(true)">Confirm withdrawal</button>
+                        <button type="button" class="btn btn-outline-secondary" disabled="@busy" @onclick="() => confirmWithdrawal = false">Cancel</button>
+                    }
+                }
+            </div>
+            <div class="small text-muted mt-2">Only the latest active verification affects the dashboard. Revisions and withdrawals are retained. This action does not change grades, enrollment or dismissal status.</div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header fw-semibold">Residency verification history</div>
+        @if (data.History.Count == 0)
+        {
+            <div class="card-body text-muted">No verified residency records yet.</div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-striped align-middle mb-0 small">
+                    <thead><tr><th>Revision</th><th>Program / limit</th><th>Admission</th><th>Last eligible date</th><th>Verified</th><th>Reference / reason</th><th>Recorded (PH)</th></tr></thead>
+                    <tbody>
+                        @foreach (var record in data.History)
+                        {
+                            <tr @key="record.Id">
+                                <td>@record.Revision <span class="badge @(record.Withdrawn ? "bg-secondary" : "bg-success")">@(record.Withdrawn ? "Withdrawn" : "Verified")</span></td>
+                                <td>@record.Program · @record.MaximumYears year(s)</td>
+                                <td>@record.FirstAdmissionDate.ToString("yyyy-MM-dd")</td>
+                                <td>@record.LastEligibleDate.ToString("yyyy-MM-dd")</td>
+                                <td>@record.VerifiedOn.ToString("yyyy-MM-dd")</td>
+                                <td><div class="text-break">@record.RegistrarReference</div>
+                                    @if (!string.IsNullOrWhiteSpace(record.ChangeReason)) { <div class="text-muted text-break">Reason: @record.ChangeReason</div> }
+                                </td>
+                                <td>@record.RecordedAtUtc.AddHours(8).ToString("yyyy-MM-dd hh:mm tt")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private TeacherAssessmentService.ResidencyAdminData? data;
+    private StudentAcademicProfileSubmission? reportedProfile;
+    private string profileMessage = "No self-reported submission found.";
+    private bool busy, isError, confirmed, confirmWithdrawal;
+    private string searchNumber = "", program = "", reference = "", reason = "";
+    private string? message;
+    private int? maximumYears;
+    private DateOnly? firstAdmission, lastEligible, verifiedOn;
+
+    private bool CanSave => data is not null && confirmed && !string.IsNullOrWhiteSpace(program) &&
+        maximumYears is >= 1 and <= 50 && firstAdmission.HasValue && lastEligible.HasValue &&
+        verifiedOn.HasValue && !string.IsNullOrWhiteSpace(reference) &&
+        (data.History.Count == 0 || !string.IsNullOrWhiteSpace(reason));
+
+    private async Task SearchAsync()
+    {
+        if (busy) return;
+        busy = true; data = null; message = null; reportedProfile = null;
+        profileMessage = "No self-reported submission found.";
+        ResetForm();
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var result = await AssessmentService.FindResidencyStudentAsync(actor, searchNumber);
+            SetData(result);
+            try
+            {
+                var profile = await ProfileService.FindForAdminAsync(actor, result.StudentNumber);
+                if (profile.Identity.StudentUserId != result.StudentUserId ||
+                    profile.Identity.StudentNumber != result.StudentNumber)
+                    profileMessage = "Student link changed; search again.";
+                else
+                    reportedProfile = profile.History.FirstOrDefault();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("Self-reported profile could not be loaded ({Type}).", ex.GetType().Name);
+                profileMessage = "Self-reported profile unavailable. Verify identity and official records separately.";
+            }
+        }
+        catch (UnauthorizedAccessException) { message = "Administrator authorization is required."; isError = true; }
+        catch (InvalidOperationException ex) { message = ex.Message; isError = true; }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Residency student lookup failed");
+            message = "Could not look up the residency record. Confirm the database upgrade."; isError = true;
+        }
+        finally { busy = false; }
+    }
+
+    private void ResetForm()
+    {
+        program = reference = reason = "";
+        firstAdmission = lastEligible = verifiedOn = null;
+        maximumYears = null;
+        confirmed = confirmWithdrawal = false;
+    }
+
+    private void SetData(TeacherAssessmentService.ResidencyAdminData result)
+    {
+        data = result;
+        searchNumber = result.StudentNumber;
+        ResetForm();
+        var current = result.History.FirstOrDefault();
+        if (current is not null)
+        {
+            program = current.Program; maximumYears = current.MaximumYears;
+            firstAdmission = current.FirstAdmissionDate; lastEligible = current.LastEligibleDate;
+            verifiedOn = current.VerifiedOn; reference = current.RegistrarReference;
+        }
+    }
+
+    private async Task SaveAsync(bool withdraw)
+    {
+        if (busy || data is null || (!withdraw && !CanSave) ||
+            (withdraw && (!confirmWithdrawal || string.IsNullOrWhiteSpace(reason)))) return;
+        // Save the explicitly looked-up student, never the unsubmitted search box.
+        var selected = data;
+        if (AcademicRiskRules.NormalizeStudentNumber(searchNumber) != selected.StudentNumber)
+        {
+            message = "The search student number changed. Find the student again before saving.";
+            isError = true; return;
+        }
+
+        busy = true; message = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var input = new TeacherAssessmentService.ResidencyAdminInput(selected.StudentNumber, program,
+                maximumYears ?? 0, firstAdmission ?? default, lastEligible ?? default,
+                verifiedOn ?? default, reference, confirmed, reason, withdraw);
+            await AssessmentService.SaveResidencyReviewAsync(actor, input, selected.StudentUserId, selected.History.FirstOrDefault()?.Id);
+            // A committed write should not be repeated if the subsequent reload fails.
+            data = null;
+            reportedProfile = null;
+            profileMessage = "Find the student again to refresh the self-reported profile.";
+            ResetForm();
+            message = withdraw ? "Verification withdrawn. History retained." : "Verified residency record saved.";
+            isError = false;
+            try
+            {
+                var refreshed = await AssessmentService.FindResidencyStudentAsync(actor, selected.StudentNumber);
+                if (refreshed.StudentUserId == selected.StudentUserId)
+                    SetData(refreshed);
+                else
+                    message += " Student link changed. Find the student again.";
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Residency saved but subsequent reload failed");
+                message += " Find the student again to view the saved record.";
+            }
+        }
+        catch (UnauthorizedAccessException) { message = "Administrator authorization is required."; isError = true; }
+        catch (InvalidOperationException ex) { message = ex.Message; isError = true; }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Residency record save failed");
+            message = "Could not confirm the save. Find the student again before retrying."; isError = true;
+        }
+        finally { busy = false; }
+    }
+}

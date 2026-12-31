@@ -1,0 +1,546 @@
+@page "/teacher/classofferings/{Id:int}/attendance"
+@rendermode InteractiveServer
+
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILogger<TeacherClassAttendance> Logger
+
+<PageTitle>Class Attendance | STRIDE</PageTitle>
+
+<h3>Class Attendance</h3>
+<div class="d-flex flex-wrap gap-2 mb-3">
+    <a href="/teacher/classofferings" class="btn btn-outline-secondary">Back to My Class Offerings</a>
+    <button class="btn btn-outline-secondary" disabled="@(busy || HasChanges)" @onclick="RefreshAsync">Refresh</button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")" role="status">@message</div>
+    @if (!isError)
+    {
+        <TeacherClassBackupPrompt ClassId="@Id" />
+    }
+}
+
+@if (loading)
+{
+    <p>Loading attendance...</p>
+}
+else if (data is not null)
+{
+    <p class="mb-1"><strong>@data.Offering.SubjectCode</strong> — @data.Offering.SubjectTitle</p>
+    <p class="text-muted">@data.Offering.CourseYearSection · @data.Offering.Term / @data.Offering.SchoolYear</p>
+
+    @if (data.Policy is not AttendancePolicy policy)
+    {
+        <div class="alert alert-warning">
+            No published attendance policy has been assigned to this class. Ask the administrator to assign one in Attendance Policies before recording meetings.
+        </div>
+    }
+    else
+    {
+        <section class="card mb-3">
+            <div class="card-header fw-semibold">Assigned Attendance Policy</div>
+            <div class="card-body">
+                <div><strong>@policy.Name</strong> — Version @policy.Version</div>
+                <div class="small text-muted mb-2">@policy.PolicyReference</div>
+                <div class="row g-2">
+                    <div class="col-md-4"><strong>Counting basis:</strong> @AttendanceMonitoringRules.UnitLabel(policy)</div>
+                    <div class="col-md-4"><strong>Counting method:</strong> @AttendanceMonitoringRules.MethodLabel(policy)</div>
+                    <div class="col-md-4"><strong>Warning:</strong> @AttendanceMonitoringRules.ThresholdText(policy, policy.AbsenceWarningThreshold)</div>
+                    <div class="col-md-4">
+                        <strong>Drop review:</strong>
+                        @(policy.DropReviewWhenExceeded ? "Above" : "At or above")
+                        @AttendanceMonitoringRules.ThresholdText(policy, policy.AbsenceDropReviewThreshold)
+                    </div>
+                    <div class="col-md-4"><strong>Excused absences:</strong> @(policy.ExcusedAbsences == ExcusedAbsenceTreatment.Exclude ? "Excluded" : "Counted as absences")</div>
+                    <div class="col-md-4"><strong>Late conversion:</strong> @(policy.LateArrivalsPerAbsence.HasValue ? $"{policy.LateArrivalsPerAbsence} lates = {policy.AbsenceUnitsPerLateGroup:0.##} absence {AttendanceMonitoringRules.UnitLabel(policy)}" : "None")</div>
+                    <div class="col-md-4"><strong>Late thresholds:</strong> Warning @(policy.LateWarningThreshold?.ToString() ?? "—"), drop review @(policy.LateDropReviewThreshold?.ToString() ?? "—")</div>
+                </div>
+                @if (policy.ThresholdUnit == AttendanceThresholdUnit.PercentageOfScheduled)
+                {
+                    <div class="alert alert-info mt-3 mb-0">Percentage thresholds use the registered non-cancelled schedule, including future scheduled meetings. Register the complete term schedule for a meaningful full-term percentage. Until then, alerts are provisional.</div>
+                }
+                @if (policy.CountingMethod == AttendanceCountingMethod.Consecutive)
+                {
+                    <div class="alert alert-info mt-3 mb-0">Only verified consecutive counted absences trigger the absence-streak rules. Cancelled meetings are skipped. Present, late, excluded excused absences and unrecorded meetings break a verified run. A drop-review flag is retained if the longest run reached the threshold; late conversions remain in accumulated absence units only.</div>
+                }
+                <div class="small text-muted mt-2">An alert requests review; it does not automatically drop a student. Attendance monitoring is separate from the attendance grading weight.</div>
+            </div>
+        </section>
+
+        <section class="card mb-3">
+            <div class="card-header fw-semibold">Register Class Meetings</div>
+            <div class="card-body">
+                <p class="small text-muted">Register a single meeting or a weekly series. All dates and times are Philippine time. Cancel suspended or holiday meetings instead of recording student absences.</p>
+                <div class="row g-2 align-items-end">
+                    <div class="col-md-3">
+                        <label for="attendance-date" class="form-label">First meeting date</label>
+                        <input id="attendance-date" type="date" class="form-control" @bind="meetingDate" disabled="@(busy || HasChanges)" />
+                    </div>
+                    <div class="col-md-2">
+                        <label for="attendance-start" class="form-label">Start</label>
+                        <input id="attendance-start" type="time" class="form-control" @bind="startTime" disabled="@(busy || HasChanges)" />
+                    </div>
+                    <div class="col-md-2">
+                        <label for="attendance-end" class="form-label">End</label>
+                        <input id="attendance-end" type="time" class="form-control" @bind="endTime" disabled="@(busy || HasChanges)" />
+                    </div>
+                    <div class="col-md-2">
+                        <label for="attendance-repeat" class="form-label">Weekly meetings</label>
+                        <input id="attendance-repeat" type="number" min="1" max="18" class="form-control" @bind="repeatWeeks" disabled="@(busy || HasChanges || replacesId.HasValue)" />
+                    </div>
+                    <div class="col-md-3">
+                        <button class="btn btn-primary w-100" disabled="@(busy || HasChanges)" @onclick="CreateMeetingsAsync">Register Meeting(s)</button>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="attendance-replaces" class="form-label">Replaces cancelled meeting (optional)</label>
+                        <select id="attendance-replaces" class="form-select" @bind="replacesId" @bind:after="ReplacementChanged" disabled="@(busy || HasChanges)">
+                            <option value="">None</option>
+                            @foreach (var m in data.Meetings.Where(m => m.Status == AttendanceMeetingStatus.Cancelled &&
+                                !data.Meetings.Any(r => r.ReplacesMeetingId == m.Id && r.Status != AttendanceMeetingStatus.Cancelled)))
+                            {
+                                <option value="@m.Id">@MeetingLabel(m)</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="attendance-note" class="form-label">Meeting remarks (optional)</label>
+                        <input id="attendance-note" class="form-control" maxlength="1000" @bind="meetingRemarks" disabled="@(busy || HasChanges)" />
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="card mb-3">
+            <div class="card-header fw-semibold">Meeting Attendance</div>
+            <div class="card-body">
+                <div class="row g-2 mb-3">
+                    <div class="col-md-7">
+                        <label for="attendance-meeting" class="form-label">Class meeting (@data.Meetings.Count registered)</label>
+                        <select id="attendance-meeting" class="form-select" @bind="selectedMeetingId" @bind:after="SelectMeeting" disabled="@(busy || HasChanges)">
+                            <option value="0">-- Select meeting --</option>
+                            @foreach (var m in data.Meetings)
+                            {
+                                <option value="@m.Id">@MeetingLabel(m) — @MeetingDisplayStatus(m)</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-5 d-flex gap-2 flex-wrap align-items-end">
+                        <span class="badge bg-secondary">Scheduled: @data.Meetings.Count(m => m.Status == AttendanceMeetingStatus.Scheduled)</span>
+                        <span class="badge bg-success">Conducted: @data.Meetings.Count(m => m.Status == AttendanceMeetingStatus.Conducted)</span>
+                        <span class="badge bg-secondary">Cancelled: @data.Meetings.Count(m => m.Status == AttendanceMeetingStatus.Cancelled)</span>
+                    </div>
+                </div>
+
+                @if (SelectedMeeting is AttendanceMeeting meeting)
+                {
+                    <p><strong>@MeetingLabel(meeting)</strong> <span class="badge @MeetingBadge(meeting.Status)">@meeting.Status</span></p>
+                    @if (!string.IsNullOrWhiteSpace(meeting.Remarks))
+                    {
+                        <p class="small text-muted">@meeting.Remarks</p>
+                    }
+
+                    @if (meeting.Status == AttendanceMeetingStatus.Scheduled)
+                    {
+                        <div class="alert alert-info">Finalize only actual meetings. Online and face-to-face classes both count as conducted. Holidays and suspensions are cancelled and excluded from attendance and IFAR accomplishments.</div>
+                        <label class="form-label" for="meeting-action">Actual class status</label>
+                        <select id="meeting-action" class="form-select mb-2" @bind="meetingAction" disabled="@busy">
+                            <option value="">Select status</option>
+                            <option value="FaceToFace">Face-to-face class</option>
+                            <option value="Online">Online class</option>
+                            <option value="Holiday">Holiday</option>
+                            <option value="Suspension">Class suspended</option>
+                            <option value="Other">Other cancellation</option>
+                        </select>
+                        @if (IsConductedAction)
+                        {
+                            <label class="form-label mt-2">Copy a recorded weekly activity title (optional)</label>
+                            <select class="form-select" @bind="selectedActivityId" @bind:after="UseActivityTitle" disabled="@(busy || HasChanges)">
+                                <option value="0">Choose an activity or type your own topic below</option>
+                                @foreach (var activity in data.IfarActivities)
+                                {
+                                    <option value="@activity.ItemId">@activity.Label — @activity.Title</option>
+                                }
+                            </select>
+                            <label class="form-label mt-2">Actual topic / accomplishment for IFAR</label>
+                            <textarea class="form-control mb-2" rows="2" maxlength="1000" @bind="accomplishment" @bind:event="oninput" disabled="@(busy || HasChanges)" placeholder="Enter the actual topic or activity conducted"></textarea>
+                            @if (!string.IsNullOrWhiteSpace(accomplishment))
+                            {
+                                <div class="small mb-2">
+                                    <a href="@FacultyDevelopmentRules.DiscoveryLink(data.Offering.SubjectTitle, accomplishment)" target="_blank" rel="noopener noreferrer">Explore training related to this topic</a>
+                                    <span class="text-muted"> — review keywords before searching.</span>
+                                </div>
+                            }
+                        }
+                        else if (meetingAction == "Other")
+                        {
+                            <label class="form-label" for="cancel-reason">Reason for cancellation</label>
+                            <input id="cancel-reason" class="form-control mb-2" maxlength="1000" @bind="cancellationReason" @bind:event="oninput" disabled="@busy" />
+                        }
+                        <button class="btn @(IsConductedAction ? "btn-success" : "btn-outline-danger")" disabled="@(busy || string.IsNullOrEmpty(meetingAction) || (meetingAction == "Other" && string.IsNullOrWhiteSpace(cancellationReason)))" @onclick="FinalizeSelectionAsync">@(IsConductedAction ? "Mark Conducted" : "Cancel Meeting")</button>
+                    }
+                    else if (meeting.Status == AttendanceMeetingStatus.Cancelled)
+                    {
+                        <div class="alert alert-secondary mb-0"><strong>Cancelled:</strong> @meeting.CancellationReason. This meeting contributes no absences or contact hours.</div>
+                    }
+                    else
+                    {
+                        <div class="border rounded p-3 mb-3">
+                            <strong>Class mode and monthly IFAR accomplishment</strong>
+                            <div class="small text-muted">Save these details separately before editing student attendance. Corrections are recorded as new revisions.</div>
+                            <label class="form-label mt-2" for="faculty-meeting-mode">Actual class mode</label>
+                            <select id="faculty-meeting-mode" class="form-select" @bind="reportMode" disabled="@(busy || HasChanges)">
+                                <option value="0">Not recorded — select mode</option>
+                                <option value="1">Face-to-face class</option>
+                                <option value="2">Online class</option>
+                            </select>
+                            <label class="form-label mt-2">Copy a recorded weekly activity title (optional)</label>
+                            <select class="form-select" @bind="selectedActivityId" @bind:after="UseActivityTitle" disabled="@(busy || HasChanges)">
+                                <option value="0">Choose an activity or type your own topic below</option>
+                                @foreach (var activity in data.IfarActivities)
+                                {
+                                    <option value="@activity.ItemId">@activity.Label — @activity.Title</option>
+                                }
+                            </select>
+                            <label class="form-label mt-2">Actual topic / accomplishment for IFAR</label>
+                            <textarea class="form-control mb-2" rows="2" maxlength="1000" @bind="accomplishment" @bind:event="oninput" disabled="@(busy || HasChanges)" placeholder="Enter the actual topic or activity conducted"></textarea>
+                            @if (!string.IsNullOrWhiteSpace(accomplishment))
+                            {
+                                <div class="small mb-2">
+                                    <a href="@FacultyDevelopmentRules.DiscoveryLink(data.Offering.SubjectTitle, accomplishment)" target="_blank" rel="noopener noreferrer">Explore training related to this topic</a>
+                                    <span class="text-muted"> — review keywords before searching.</span>
+                                </div>
+                            }
+                            <button class="btn btn-outline-primary" disabled="@(busy || HasChanges || (reportMode != 1 && reportMode != 2))" @onclick="SaveReportAsync">Save Mode / Accomplishment</button>
+                            <a class="btn btn-link" href="/teacher/ifar">Monthly IFAR</a>
+                        </div>
+                        <p class="small text-muted">Select each student's status. Unrecorded is not absent. Previously saved entries can be corrected with a brief reason; no supervisor approval is required.</p>
+                        @if (edits.Count == 0)
+                        {
+                            <p class="text-muted">No students are enrolled in this class yet.</p>
+                        }
+                        else
+                        {
+                            <div class="d-flex gap-2 flex-wrap mb-2">
+                                <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="SetUnrecordedPresent">Mark Unrecorded Present</button>
+                                <button class="btn btn-sm btn-outline-secondary" disabled="@(busy || !HasChanges)" @onclick="SelectMeeting">Discard Unsaved Changes</button>
+                            </div>
+                            <div class="table-responsive">
+                                <table class="table table-bordered table-sm align-middle">
+                                    <thead class="table-light"><tr><th>Student no.</th><th>Student name</th><th style="min-width: 10rem;">Attendance</th><th style="min-width: 14rem;">Remarks</th><th>Saved</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var edit in edits)
+                                        {
+                                            <tr @key="edit.Student.EnrollmentId">
+                                                <td>@edit.Student.StudentNo</td>
+                                                <td>@edit.Student.StudentName</td>
+                                                <td>
+                                                    <select class="form-select form-select-sm" aria-label="@($"Attendance for {edit.Student.StudentName}")" @bind="edit.Status" disabled="@busy">
+                                                        @foreach (var status in Enum.GetValues<AttendanceStatus>())
+                                                        {
+                                                            <option value="@status">@AttendanceMonitoringRules.StatusLabel(status)</option>
+                                                        }
+                                                    </select>
+                                                </td>
+                                                <td><input class="form-control form-control-sm" aria-label="@($"Remarks for {edit.Student.StudentName}")" maxlength="1000" @bind="edit.Remarks" @bind:event="oninput" disabled="@busy" /></td>
+                                                <td><span class="badge @(edit.Changed ? "bg-warning text-dark" : edit.Original is null ? "bg-secondary" : "bg-success")">@(edit.Changed ? "Unsaved" : edit.Original is null ? "Pending" : "Saved")</span></td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                            @if (HasCorrections)
+                            {
+                                <label for="correction-reason" class="form-label">Reason for correcting previously saved entries</label>
+                                <input id="correction-reason" class="form-control mb-2" maxlength="2000" placeholder="e.g. Corrected accidental absence entry" @bind="correctionReason" @bind:event="oninput" disabled="@busy" />
+                            }
+                            <button class="btn btn-success" disabled="@(busy || !HasChanges || (HasCorrections && string.IsNullOrWhiteSpace(correctionReason)))" @onclick="SaveAsync">Save Attendance</button>
+                            @if (HasChanges)
+                            {
+                                <span class="small text-muted ms-2">Save or discard before switching meetings.</span>
+                            }
+                        }
+                        var history = data.History.Where(h => data.Records.Any(r =>
+                            r.Id == h.AttendanceRecordId && r.AttendanceMeetingId == meeting.Id)).ToList();
+                        @if (history.Count > 0)
+                        {
+                            <details class="mt-3">
+                                <summary class="fw-semibold">Correction History (@history.Count)</summary>
+                                <div class="table-responsive mt-2">
+                                    <table class="table table-sm">
+                                        <thead><tr><th>Student</th><th>Previous</th><th>Corrected</th><th>Reason</th><th>PH time</th></tr></thead>
+                                        <tbody>
+                                            @foreach (var h in history)
+                                            {
+                                                var enrollmentId = data.Records.First(r => r.Id == h.AttendanceRecordId).EnrollmentId;
+                                                var student = data.Students.FirstOrDefault(s => s.EnrollmentId == enrollmentId);
+                                                <tr>
+                                                    <td>@(student?.StudentName ?? "Former enrollment")</td>
+                                                    <td>@AttendanceMonitoringRules.StatusLabel(h.PreviousStatus)<div class="small text-muted">@h.PreviousRemarks</div></td>
+                                                    <td>@AttendanceMonitoringRules.StatusLabel(h.NewStatus)<div class="small text-muted">@h.NewRemarks</div></td>
+                                                    <td>@h.ChangeReason</td>
+                                                    <td>@h.ChangedAtUtc.AddHours(8).ToString("yyyy-MM-dd hh:mm tt")</td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </details>
+                        }
+                    }
+                }
+                else
+                {
+                    <p class="text-muted mb-0">Register or select a class meeting.</p>
+                }
+            </div>
+        </section>
+
+        <section class="card mb-3">
+            <div class="card-header fw-semibold">Student Attendance Monitoring</div>
+            <div class="card-body">
+                <div class="small text-muted mb-2">Totals reflect saved records for conducted meetings only. Unrecorded meetings are shown separately, not as absences.</div>
+                <div class="table-responsive">
+                    <table class="table table-striped table-sm align-middle">
+                        <thead class="table-light">
+                            <tr><th>Student</th><th>Present</th><th>Late</th><th>Absent</th><th>Excused</th><th>Unrecorded</th><th>Accumulated absence units</th><th>Consecutive absences</th><th>Longest streak</th><th>Current threshold value</th><th>Alert</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var student in data.Students)
+                            {
+                                var summary = AttendanceMonitoringRules.Compute(policy, data.Meetings,
+                                    data.Records.Where(r => r.EnrollmentId == student.EnrollmentId));
+                                <tr @key="student.EnrollmentId">
+                                    <td><strong>@student.StudentName</strong><div class="text-muted small">@student.StudentNo</div></td>
+                                    <td>@summary.Present</td>
+                                    <td>@summary.Late</td>
+                                    <td>@summary.Absent</td>
+                                    <td>@summary.Excused</td>
+                                    <td>@summary.Unrecorded</td>
+                                    <td>
+                                        @summary.AbsenceUnits.ToString("0.##") @AttendanceMonitoringRules.UnitLabel(policy)
+                                        @if (summary.LateConvertedAbsenceUnits > 0)
+                                        {
+                                            <div class="small text-muted">Includes @summary.LateConvertedAbsenceUnits.ToString("0.##") from lates</div>
+                                        }
+                                    </td>
+                                    <td>@summary.ConsecutiveAbsences</td>
+                                    <td>@summary.LongestConsecutiveAbsences</td>
+                                    <td>@AttendanceMonitoringRules.ThresholdText(policy, summary.ThresholdValue)</td>
+                                    <td><span class="badge @(summary.DropReview ? "bg-danger" : summary.Warning ? "bg-warning text-dark" : summary.Present + summary.Late + summary.Absent + summary.Excused == 0 ? "bg-secondary" : "bg-success")">@summary.Alert</span></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (data.Students.Count == 0)
+                {
+                    <p class="text-muted">Add students through Manage Roster first.</p>
+                }
+            </div>
+        </section>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private TeacherAssessmentService.AttendancePageData? data;
+    private bool loading = true, busy, isError;
+    private string? message;
+    private int selectedMeetingId, repeatWeeks = 1;
+    private int? replacesId;
+    private DateOnly meetingDate = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8));
+    private TimeOnly startTime = new(8, 0), endTime = new(11, 0);
+    private string? meetingRemarks, cancellationReason, correctionReason;
+    private string meetingAction = "";
+    private string? accomplishment;
+    private int reportMode, selectedActivityId;
+    private TeacherAssessmentService.FacultyMeetingInfo? SelectedReport => data?.FacultyReports.FirstOrDefault(r => r.MeetingId == selectedMeetingId);
+    private bool IsConductedAction => meetingAction is "FaceToFace" or "Online";
+    private string MeetingDisplayStatus(AttendanceMeeting m) => m.Status == AttendanceMeetingStatus.Conducted
+        ? FacultyMeetingModeLabels.Display(data?.FacultyReports.FirstOrDefault(r => r.MeetingId == m.Id)?.Mode)
+        : m.Status == AttendanceMeetingStatus.Cancelled ? $"Cancelled: {m.CancellationReason}" : m.Status.ToString();
+    private void UseActivityTitle()
+    {
+        var title = data?.IfarActivities.FirstOrDefault(i => i.ItemId == selectedActivityId)?.Title;
+        if (title is not null) accomplishment = title;
+        selectedActivityId = 0;
+    }
+    private List<EditRow> edits = new();
+    private AttendanceMeeting? SelectedMeeting => data?.Meetings.FirstOrDefault(m => m.Id == selectedMeetingId);
+    private bool HasChanges => edits.Any(e => e.Changed);
+    private bool HasCorrections => edits.Any(e => e.Changed && e.Original is not null);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        data = null;
+        selectedMeetingId = 0;
+        edits.Clear();
+        loading = true;
+        await RefreshAsync();
+        loading = false;
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (busy || HasChanges) return;
+        busy = true;
+        message = null;
+        try { await LoadAsync(); }
+        catch (Exception ex) { ReportError(ex); }
+        finally { busy = false; }
+    }
+
+    private async Task LoadAsync()
+    {
+        var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        data = await AssessmentService.GetAttendanceAsync(actor, Id);
+        if (SelectedMeeting is null)
+            selectedMeetingId = data.Meetings.FirstOrDefault(m => m.Status == AttendanceMeetingStatus.Conducted)?.Id
+                ?? data.Meetings.FirstOrDefault()?.Id ?? 0;
+        SelectMeeting();
+    }
+
+    private void SelectMeeting()
+    {
+        edits.Clear();
+        cancellationReason = correctionReason = null;
+        meetingAction = "";
+        selectedActivityId = 0;
+        reportMode = SelectedReport is { } r ? (int)r.Mode : 0;
+        accomplishment = SelectedReport?.Accomplishment;
+        if (data is null || SelectedMeeting?.Status != AttendanceMeetingStatus.Conducted) return;
+        var records = data.Records.Where(r => r.AttendanceMeetingId == selectedMeetingId)
+            .ToDictionary(r => r.EnrollmentId);
+        edits = data.Students.Select(s =>
+        {
+            records.TryGetValue(s.EnrollmentId, out var original);
+            return new EditRow
+            {
+                Student = s,
+                Original = original,
+                Status = original?.Status ?? AttendanceStatus.NotRecorded,
+                Remarks = original?.Remarks
+            };
+        }).ToList();
+    }
+
+    private void ReplacementChanged()
+    {
+        if (replacesId.HasValue) repeatWeeks = 1;
+    }
+
+    private async Task CreateMeetingsAsync()
+    {
+        await ExecuteAsync(async actor =>
+        {
+            await AssessmentService.CreateAttendanceMeetingsAsync(actor, Id,
+                meetingDate, startTime, endTime, repeatWeeks, replacesId, meetingRemarks);
+            replacesId = null; meetingRemarks = null; repeatWeeks = 1;
+        }, "Meeting schedule registered.");
+    }
+
+    private async Task FinalizeSelectionAsync()
+    {
+        if (SelectedMeeting is not AttendanceMeeting meeting || meeting.Status != AttendanceMeetingStatus.Scheduled) return;
+        var mode = meetingAction switch
+        {
+            "FaceToFace" => FacultyMeetingMode.FaceToFace,
+            "Online" => FacultyMeetingMode.Online,
+            _ => (FacultyMeetingMode?)null
+        };
+        var reason = meetingAction switch
+        {
+            "Holiday" => "Holiday",
+            "Suspension" => "Class suspended",
+            "Other" => cancellationReason,
+            _ => null
+        };
+        if (mode is null && string.IsNullOrWhiteSpace(reason)) return;
+        var status = mode.HasValue ? AttendanceMeetingStatus.Conducted : AttendanceMeetingStatus.Cancelled;
+        await ExecuteAsync(actor => AssessmentService.SetAttendanceMeetingStatusAsync(actor, Id,
+            meeting.Id, meeting.UpdatedAtUtc, status, reason, meetingMode: mode, accomplishment: mode.HasValue ? accomplishment : null),
+            mode.HasValue ? "Meeting marked conducted. You can now record attendance." : "Meeting cancelled.");
+    }
+
+    private async Task SaveReportAsync()
+    {
+        if (SelectedMeeting is not AttendanceMeeting meeting || HasChanges || (reportMode != 1 && reportMode != 2)) return;
+        await ExecuteAsync(actor => AssessmentService.SaveFacultyMeetingReportAsync(actor, Id, meeting.Id,
+            SelectedReport?.Revision ?? 0, (FacultyMeetingMode)reportMode, accomplishment),
+            "Class mode and accomplishment saved.");
+    }
+
+    private void SetUnrecordedPresent()
+    {
+        foreach (var edit in edits.Where(e => e.Original is null && e.Status == AttendanceStatus.NotRecorded))
+            edit.Status = AttendanceStatus.Present;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (SelectedMeeting is not AttendanceMeeting meeting) return;
+        var inputs = edits.Where(e => e.Changed).Select(e => new TeacherAssessmentService.AttendanceCellInput(
+            e.Student.EnrollmentId, e.Status, e.Remarks, e.Original?.Id, e.Original?.UpdatedAtUtc)).ToList();
+        if (inputs.Count == 0) return;
+        await ExecuteAsync(actor => AssessmentService.SaveAttendanceAsync(actor, Id, meeting.Id,
+            inputs, correctionReason), "Attendance saved. Student totals and alerts refreshed.");
+    }
+
+    private async Task ExecuteAsync(Func<System.Security.Claims.ClaimsPrincipal, Task> action, string success)
+    {
+        if (busy) return;
+        busy = true; message = null;
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            await action(actor);
+            edits.Clear();
+            await LoadAsync();
+            isError = false; message = success;
+        }
+        catch (Exception ex) { ReportError(ex); }
+        finally { busy = false; }
+    }
+
+    private void ReportError(Exception ex)
+    {
+        isError = true;
+        if (ex is UnauthorizedAccessException)
+        {
+            data = null; edits.Clear();
+            message = "This class is not available to your account.";
+        }
+        else if (ex is InvalidOperationException)
+            message = ex.Message;
+        else
+        {
+            Logger.LogError(ex, "Unable to access attendance for class {ClassId}", Id);
+            message = "Attendance could not be loaded or saved. Refresh and try again.";
+        }
+    }
+
+    private static string MeetingLabel(AttendanceMeeting meeting) =>
+        $"{meeting.MeetingDate:ddd, MMM dd, yyyy} · {meeting.StartTime:hh:mm tt}–{meeting.EndTime:hh:mm tt}";
+    private static string MeetingBadge(AttendanceMeetingStatus status) =>
+        status == AttendanceMeetingStatus.Conducted ? "bg-success" : "bg-secondary";
+
+    private sealed class EditRow
+    {
+        public TeacherAssessmentService.AttendanceStudent Student { get; init; } = null!;
+        public AttendanceRecord? Original { get; init; }
+        public AttendanceStatus Status { get; set; }
+        public string? Remarks { get; set; }
+        public bool Changed => Status != (Original?.Status ?? AttendanceStatus.NotRecorded) ||
+            !string.Equals(Remarks?.Trim() ?? "", Original?.Remarks?.Trim() ?? "", StringComparison.Ordinal);
+    }
+}

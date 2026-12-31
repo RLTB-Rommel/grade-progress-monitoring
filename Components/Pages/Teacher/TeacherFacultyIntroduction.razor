@@ -1,0 +1,312 @@
+@page "/teacher/faculty-introduction"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using System.IO
+@using System
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Services
+@using GradeProgressMonitoring.Components.Shared
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService Service
+@inject AuthenticationStateProvider Auth
+@inject ILogger<TeacherFacultyIntroduction> Logger
+
+<PageTitle>Student-Facing Introduction | STRIDE</PageTitle>
+<div class="intro-editor">
+    <a class="intro-back" href="/teacher/faculty-profile">Back to My Faculty Profile</a>
+    <div class="intro-editor-header">
+        <div>
+            <h1>Student-Facing Introduction</h1>
+            <p>Share your background and teaching journey with students enrolled in your classes.</p>
+        </div>
+        @if (faculty is not null)
+        {
+            <span class="intro-status @(isPublished ? "intro-published" : "intro-private")">@(isPublished ? "Published" : "Private draft")</span>
+        }
+    </div>
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="alert @(error ? "alert-danger" : "alert-success")" role="status">@message</div>
+    }
+    @if (faculty is null)
+    {
+        @if (busy)
+        {
+            <p>Loading faculty profile...</p>
+        }
+        else
+        {
+            <button class="btn btn-outline-secondary" type="button" @onclick="LoadAsync">Reload</button>
+        }
+    }
+    else
+    {
+        <div class="intro-context">
+            <strong>@faculty.InstructorName</strong>
+            <span>@faculty.Department · @faculty.College</span>
+        </div>
+        <fieldset disabled="@busy" class="intro-fieldset">
+            <section class="intro-editor-section">
+                <h2>Educational background</h2>
+                <div class="intro-fields">
+                    <div class="intro-field">
+                        <label class="form-label" for="intro-highestdegree">Highest degree earned</label>
+                        <input id="intro-highestdegree" class="form-control" maxlength="200" placeholder="e.g. Master of Science in Renewable Energy Systems" @bind="draft.HighestDegree" @bind:event="oninput" />
+                    </div>
+                    <div class="intro-field">
+                        <label class="form-label" for="intro-highestdegreeinstitution">Institution</label>
+                        <input id="intro-highestdegreeinstitution" class="form-control" maxlength="200" placeholder="University or college" @bind="draft.HighestDegreeInstitution" @bind:event="oninput" />
+                    </div>
+                    <div class="intro-field">
+                        <label class="form-label" for="intro-currentdegree">Degree currently pursuing</label>
+                        <input id="intro-currentdegree" class="form-control" maxlength="200" placeholder="Optional; leave blank if not applicable" @bind="draft.CurrentDegree" @bind:event="oninput" />
+                    </div>
+                    <div class="intro-field">
+                        <label class="form-label" for="intro-currentdegreeinstitution">Institution of current degree</label>
+                        <input id="intro-currentdegreeinstitution" class="form-control" maxlength="200" placeholder="University or college" @bind="draft.CurrentDegreeInstitution" @bind:event="oninput" />
+                    </div>
+                </div>
+            </section>
+            <section class="intro-editor-section">
+                <h2>Professional background</h2>
+                <div class="intro-fields">
+                    <div class="intro-field intro-field-wide">
+                        <label class="form-label" for="intro-professionalcredentials">Licenses, certifications and professional affiliations</label>
+                        <textarea id="intro-professionalcredentials" rows="3" class="form-control" maxlength="800" placeholder="e.g. Registered Electrical Engineer; professional memberships. Do not enter license serial numbers." @bind="draft.ProfessionalCredentials" @bind:event="oninput"></textarea>
+                    </div>
+                    <div class="intro-field intro-field-wide">
+                        <label class="form-label" for="intro-expertise">Specializations and expertise</label>
+                        <textarea id="intro-expertise" rows="3" class="form-control" maxlength="500" placeholder="e.g. renewable energy, power electronics, software development" @bind="draft.Expertise" @bind:event="oninput"></textarea>
+                    </div>
+                    <div class="intro-field intro-field-wide">
+                        <label class="form-label" for="intro-experience">Teaching and industry experience</label>
+                        <textarea id="intro-experience" rows="3" class="form-control" maxlength="1500" placeholder="Use first-person sentences about the work you have done." @bind="draft.Experience" @bind:event="oninput"></textarea>
+                    </div>
+                    <div class="intro-field intro-field-wide">
+                        <label class="form-label" for="intro-achievements">Awards, achievements, research and publications</label>
+                        <textarea id="intro-achievements" rows="3" class="form-control" maxlength="1500" placeholder="Describe milestones you are comfortable sharing in first person." @bind="draft.Achievements" @bind:event="oninput"></textarea>
+                    </div>
+                </div>
+            </section>
+            <section class="intro-editor-section">
+                <h2>Beyond work</h2>
+                <div class="intro-fields">
+                    <div class="intro-field intro-field-wide">
+                        <label class="form-label" for="intro-personallife">Personal or family background (optional)</label>
+                        <textarea id="intro-personallife" rows="3" class="form-control" maxlength="1500" placeholder="Share only details you want enrolled students to read. Use first-person sentences." @bind="draft.PersonalLife" @bind:event="oninput"></textarea>
+                    </div>
+                    <div class="intro-field intro-field-wide">
+                        <label class="form-label" for="intro-interests">Hobbies, interests and advocacies</label>
+                        <textarea id="intro-interests" rows="3" class="form-control" maxlength="600" placeholder="e.g. reading, music, community service" @bind="draft.Interests" @bind:event="oninput"></textarea>
+                    </div>
+                </div>
+            </section>
+            <section class="intro-editor-section">
+                <h2>Inspiration for students</h2>
+                <div class="intro-fields">
+                    <div class="intro-field intro-field-wide">
+                        <label class="form-label" for="intro-teachingphilosophy">Teaching philosophy and values</label>
+                        <textarea id="intro-teachingphilosophy" rows="3" class="form-control" maxlength="1500" placeholder="Write a few first-person sentences about your approach to teaching." @bind="draft.TeachingPhilosophy" @bind:event="oninput"></textarea>
+                    </div>
+                    <div class="intro-field intro-field-wide">
+                        <label class="form-label" for="intro-advice">Life lessons and advice to students</label>
+                        <textarea id="intro-advice" rows="3" class="form-control" maxlength="1500" placeholder="What would you like students to remember? Use your own words." @bind="draft.Advice" @bind:event="oninput"></textarea>
+                    </div>
+                </div>
+            </section>
+            <section class="intro-editor-section">
+                <h2>Photograph (optional)</h2>
+                <p class="intro-help">Choose a profile, personal, or family photo. It is resized in the browser before upload. Only share a photograph you have permission to publish, and avoid sensitive personal details. Enrolled students may still save or screenshot shared content.</p>
+                <InputFile OnChange="LoadPhotoAsync" accept="image/jpeg,image/png,image/webp" class="form-control" />
+                @if (!string.IsNullOrWhiteSpace(draft.PhotoBase64))
+                {
+                    <div class="intro-photo-edit">
+                        <img src="@("data:image/jpeg;base64," + draft.PhotoBase64)" alt="Selected introduction photograph" />
+                        <button type="button" class="btn btn-outline-secondary" @onclick="RemovePhoto">Remove photo from draft</button>
+                    </div>
+                    <label class="form-label mt-3" for="intro-caption">Photograph caption / description</label>
+                    <input class="form-control" id="intro-caption" maxlength="250" @bind="draft.PhotoCaption" @bind:event="oninput" />
+                    <div class="form-check mt-3">
+                        <input class="form-check-input" id="intro-photo-consent" type="checkbox" @bind="draft.PhotoConsent" />
+                        <label class="form-check-label" for="intro-photo-consent">I have permission from the people depicted (or their guardians, as applicable) to share this photograph with my enrolled students.</label>
+                    </div>
+                }
+            </section>
+
+            <section class="intro-editor-section">
+                <h2>Generate your introduction</h2>
+                <p class="intro-help">The generator uses only your entries. Review and personalize the text before publishing. Blank fields are omitted.</p>
+                <label class="form-label" for="intro-tone">Writing style</label>
+                <select class="form-select intro-tone" id="intro-tone" @bind="draft.Tone">
+                    <option value="Warm">Warm and friendly</option>
+                    <option value="Professional">Professional</option>
+                    <option value="Inspirational">Inspirational</option>
+                </select>
+                <button type="button" class="btn btn-primary mt-3" @onclick="Generate">Generate Introduction</button>
+                <label class="form-label mt-3" for="intro-article">Editable introduction</label>
+                <textarea id="intro-article" rows="14" class="form-control intro-essay" maxlength="12000" @bind="draft.Article" @bind:event="oninput"></textarea>
+                <button type="button" class="btn btn-outline-primary mt-3" @onclick="TogglePreview">@(showPreview ? "Hide Preview" : "Preview as Student")</button>
+            </section>
+
+            <section class="intro-editor-section">
+                <h2>Publish to students</h2>
+                <p class="intro-help">Saving a draft does not change the current published article. Use Publish to replace it. Unpublish removes the article and photograph from student view but keeps your saved draft.</p>
+                <div class="form-check mb-3">
+                    <input class="form-check-input" type="checkbox" id="intro-publish-confirmation" @bind="publishConfirmed" />
+                    <label class="form-check-label" for="intro-publish-confirmation">I have reviewed this introduction and approve sharing it with students enrolled in my classes.</label>
+                </div>
+                <div class="d-flex flex-wrap gap-2">
+                    <button class="btn btn-outline-primary" type="button" @onclick="SaveDraftAsync">Save Draft</button>
+                    <button class="btn btn-primary" type="button" @onclick="PublishAsync" disabled="@(!publishConfirmed || string.IsNullOrWhiteSpace(draft.Article))">Publish to Students</button>
+                    @if (isPublished)
+                    {
+                        <button class="btn btn-outline-danger" type="button" @onclick="UnpublishAsync">Unpublish</button>
+                    }
+                </div>
+            </section>
+        </fieldset>
+        @if (showPreview)
+        {
+            <div class="intro-preview mt-4">
+                <h2>Student preview</h2>
+                <FacultyIntroductionArticle SubjectLabel="Sample subject" InstructorName="@faculty.InstructorName"
+                    Affiliation="@($"{faculty.Department} · {faculty.College}")" Article="@draft.Article"
+                    PhotoBase64="@draft.PhotoBase64" PhotoCaption="@draft.PhotoCaption" />
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private TeacherAssessmentService.FacultyProfileInfo? faculty;
+    private FacultyIntroductionDraft draft = new();
+    private int revision;
+    private bool busy, error, isPublished, showPreview, publishConfirmed;
+    private string? message;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        if (busy) return;
+        busy = true; error = false; message = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            faculty = await Service.GetFacultyProfileAsync(actor);
+            var state = await Service.GetMyIntroductionAsync(actor);
+            ApplyState(state);
+        }
+        catch (Exception ex) { OnError(ex); }
+        finally { busy = false; }
+    }
+
+    private void ApplyState(TeacherAssessmentService.FacultyIntroductionState state)
+    {
+        revision = state.Revision; isPublished = state.IsPublished; draft = state.Draft;
+        publishConfirmed = false;
+    }
+
+    private void Generate()
+    {
+        if (faculty is null || busy) return;
+        var generated = FacultyIntroductionText.Generate(faculty.InstructorName, draft);
+        if (generated.Length > FacultyIntroductionText.MaxArticleCharacters)
+        {
+            error = true; message = "The generated introduction is too long. Shorten your entries and try again.";
+            return;
+        }
+        draft.Article = generated;
+        showPreview = true;
+        publishConfirmed = false;
+        error = false;
+        message = "Introduction generated. Review and edit it before publishing.";
+    }
+
+    private void TogglePreview() => showPreview = !showPreview;
+
+    private async Task LoadPhotoAsync(InputFileChangeEventArgs e)
+    {
+        if (busy) return;
+        busy = true; error = false; message = null; publishConfirmed = false;
+        try
+        {
+            var file = e.File;
+            if (file.Size > 12 * 1024 * 1024)
+                throw new InvalidOperationException("Choose a source photograph no larger than 12 MB.");
+            if (file.ContentType != "image/jpeg" && file.ContentType != "image/png" && file.ContentType != "image/webp")
+                throw new InvalidOperationException("Choose a JPEG, PNG or WebP photograph.");
+            var resized = await file.RequestImageFileAsync("image/jpeg", 1400, 1400);
+            await using var stream = resized.OpenReadStream(FacultyIntroductionText.MaxPhotoBytes);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            var candidate = Convert.ToBase64String(ms.ToArray());
+            // Validate before replacing the current draft's photo.
+            FacultyIntroductionText.Validate(new FacultyIntroductionDraft { PhotoBase64 = candidate }, false);
+            draft.PhotoBase64 = candidate;
+            draft.PhotoCaption = "";
+            draft.PhotoConsent = false;
+            message = "Photograph added to the private draft. Save or publish when ready.";
+        }
+        catch (Exception ex) { OnError(ex); }
+        finally { busy = false; }
+    }
+
+    private void RemovePhoto()
+    {
+        draft.PhotoBase64 = ""; draft.PhotoCaption = ""; draft.PhotoConsent = false;
+        publishConfirmed = false;
+        error = false;
+        message = "Photograph removed from the draft. Publish the change or unpublish to remove a previously shared photo.";
+    }
+
+    private Task SaveDraftAsync() => SaveAsync(false);
+    private Task PublishAsync() => SaveAsync(true);
+    private async Task SaveAsync(bool publish)
+    {
+        if (busy || faculty is null || (publish && !publishConfirmed)) return;
+        busy = true; error = false; message = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            ApplyState(await Service.SaveMyIntroductionAsync(actor, draft, revision, publish));
+            message = publish ? "Your introduction has been published to enrolled students." : "Private draft saved. The published article is unchanged.";
+        }
+        catch (Exception ex) { OnError(ex); }
+        finally { busy = false; }
+    }
+
+    private async Task UnpublishAsync()
+    {
+        if (busy || !isPublished) return;
+        busy = true; error = false; message = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            var state = await Service.UnpublishMyIntroductionAsync(actor, revision);
+            // Keep unsaved edits in the editor; the database retains its last saved draft.
+            revision = state.Revision; isPublished = state.IsPublished; publishConfirmed = false;
+            message = "Introduction unpublished. Students can no longer open it. Your draft is retained.";
+        }
+        catch (Exception ex) { OnError(ex); }
+        finally { busy = false; }
+    }
+
+    private void OnError(Exception ex)
+    {
+        error = true;
+        if (ex is UnauthorizedAccessException)
+        {
+            faculty = null; draft = new(); isPublished = false; showPreview = false;
+            message = "This introduction is not available to your account.";
+        }
+        else if (ex is InvalidOperationException) message = ex.Message;
+        else
+        {
+            Logger.LogWarning("Faculty introduction operation failed ({ExceptionType}).", ex.GetType().Name);
+            message = "The introduction could not be loaded or saved. If uploading a photo, try a smaller image. Otherwise refresh and try again.";
+        }
+    }
+}

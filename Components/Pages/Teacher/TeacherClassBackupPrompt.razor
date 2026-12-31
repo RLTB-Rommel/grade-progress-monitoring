@@ -1,0 +1,49 @@
+@using System.IO
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.JSInterop
+@using GradeProgressMonitoring.Services
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthState
+@inject IJSRuntime JS
+
+<div class="border rounded p-3 mt-2 mb-3 bg-light" role="status">
+    <strong>Keep an offline copy of this class</strong>
+    <p class="small text-muted my-1">Download the updated gradebook and recovery snapshot after saving changes.</p>
+    <div class="d-flex gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-primary" @onclick="DownloadAsync" disabled="@busy">
+            @(busy ? "Preparing backup…" : "Download updated class backup")
+        </button>
+        <a class="btn btn-sm btn-outline-secondary" href="@($"/teacher/classofferings/{ClassId}/backup")">Backup &amp; recovery</a>
+    </div>
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="small mt-2 @(failed ? "text-danger" : "text-success")">@message</div>
+    }
+</div>
+
+@code {
+    [Parameter] public int ClassId { get; set; }
+    private bool busy, failed;
+    private string? message;
+    private async Task DownloadAsync()
+    {
+        if (busy) return;
+        busy = true; message = null; failed = false;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var file = await AssessmentService.DownloadClassBackupAsync(actor, ClassId);
+            using var stream = new MemoryStream(file.Bytes);
+            using var reference = new DotNetStreamReference(stream);
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/class-backup.js");
+            var marked = await module.InvokeAsync<bool>("downloadBackup", file.Filename, reference, file.BrowserKey,
+                file.Fingerprint, file.CreatedUtc.ToString("O"));
+            message = marked ? "Download requested. Confirm the ZIP is in your Downloads folder." :
+                "Download requested. Browser history could not be saved; confirm the ZIP manually.";
+            if (file.SnapshotOnly) message += " Offline formulas unavailable; snapshot report included.";
+        }
+        catch (UnauthorizedAccessException) { failed = true; message = "You do not have access to this class."; }
+        catch (Exception) { failed = true; message = "Unable to prepare the backup. Open Backup & recovery and try again."; }
+        finally { busy = false; }
+    }
+}

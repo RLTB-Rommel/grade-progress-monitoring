@@ -1,0 +1,483 @@
+@page "/teacher/classofferings/{ClassOfferingId:int}/assessments/{ItemId:int}/encode"
+@rendermode InteractiveServer
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using System.Globalization
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthState
+
+<h3>Encode Scores</h3>
+<div class="mb-3">
+    <a class="btn btn-outline-secondary" href="@($"/teacher/classofferings/{ClassOfferingId}/assessments")">Back to Assessments</a>
+    <button type="button" class="btn btn-outline-secondary" disabled="@busy" @onclick="LoadAsync">Refresh</button>
+</div>
+
+@if (loading)
+{
+    <p>Loading...</p>
+}
+else if (data is null)
+{
+    <div class="alert alert-warning">@(error ?? "Assessment unavailable.")</div>
+}
+else
+{
+    <div class="mb-3">
+        <strong>@data.Offering.SubjectCode</strong> — @data.Offering.SubjectTitle
+        <div>@data.Offering.CourseYearSection • @data.Offering.Term / @data.Offering.SchoolYear</div>
+        <h5 class="mt-2">@GradingTemplateService.GetComponentDisplayName(data.Rule.ComponentType, data.Offering.ClassType) — @data.State.Label</h5>
+        @if (!string.IsNullOrWhiteSpace(data.State.ActivityTitle))
+        {
+            <p class="mb-1">@data.State.ActivityTitle</p>
+        }
+        <div>Confirmed maximum: <strong>@Number(data.State.MaxScore)</strong> points</div>
+        <div>Percentage = (net raw score / @Number(data.State.MaxScore)) × @Number(data.Rule.Multiplier) + @Number(data.Rule.Base)</div>
+        @if (data.DeadlineUtc is DateTimeOffset deadline)
+        {
+            <div>Effective deadline: @PhilippineTime(deadline)</div>
+        }
+        <span class="badge bg-success">Active revision @data.RevisionNumber</span>
+    </div>
+    @if (data.WriteRestriction is not null)
+    {
+        <div class="alert alert-warning">@data.WriteRestriction</div>
+    }
+    else
+    {
+        <div class="alert alert-info">
+            Enter raw points, not converted percentages. Leave ungraded rows blank.
+            Correct typing errors using Edit Score, then Save Correction. No additional approval is needed.
+            Every correction is recorded automatically; saved scores cannot be deleted.
+            Save or clear new entries before editing an existing score.
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(error))
+    {
+        <div class="alert alert-danger">@error</div>
+    }
+    @if (!string.IsNullOrWhiteSpace(success))
+    {
+        <div class="alert alert-success">@success</div>
+        <TeacherClassBackupPrompt ClassId="@ClassOfferingId" />
+    }
+    @if (rows.Count == 0)
+    {
+        <div class="alert alert-light border">Add students to the class roster first.</div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-sm table-bordered align-middle">
+                <thead>
+                    <tr>
+                        <th>Student No.</th>
+                        <th>Student Name</th>
+                        @if (data.Rule.EntryMode == AssessmentEntryMode.Rubric)
+                        {
+                            @foreach (var criterion in data.Rule.RubricCriteria)
+                            {
+                                <th style="min-width:115px">@criterion.Name (@Number(criterion.MaximumPoints))</th>
+                            }
+                        }
+                        else
+                        {
+                            <th style="min-width:115px">Raw score / @Number(data.State.MaxScore)</th>
+                        }
+                        @if (data.Rule.LateSubmission.IsEnabled)
+                        {
+                            <th style="min-width:180px">Date and time submitted (PH)</th>
+                            <th>Days late</th>
+                            <th>Deduction</th>
+                        }
+                        <th>Net raw score</th>
+                        <th>Percentage</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        var saved = row.Student.Saved;
+                        var displayedSaved = row.IsEditing ? null : saved;
+                        var preview = Preview(row);
+                        <tr @key="row.Student.EnrollmentId">
+                            <td>@row.Student.StudentNo</td>
+                            <td>@row.Student.StudentName</td>
+                            @if (data.Rule.EntryMode == AssessmentEntryMode.Rubric)
+                            {
+                                @foreach (var cell in row.Criteria)
+                                {
+                                    <td>
+                                        @if ((saved is null || row.IsEditing) && data.CanEncode)
+                                        {
+                                            <input type="number" class="form-control form-control-sm"
+                                                   min="0" max="@Invariant(cell.Maximum)" step="0.01"
+                                                   disabled="@(busy || confirming || (IsEditingScore && !row.IsEditing))"
+                                                   aria-label="@($"{row.Student.StudentNo} {cell.Name}")"
+                                                   @bind="cell.Score" />
+                                        }
+                                        else
+                                        {
+                                            @Number(cell.Score)
+                                        }
+                                    </td>
+                                }
+                            }
+                            else
+                            {
+                                <td>
+                                    @if ((saved is null || row.IsEditing) && data.CanEncode)
+                                    {
+                                        <input type="number" class="form-control form-control-sm"
+                                               min="0" max="@Invariant(data.State.MaxScore)" step="0.01"
+                                               disabled="@(busy || confirming || (IsEditingScore && !row.IsEditing))"
+                                               aria-label="@($"{row.Student.StudentNo} raw score")"
+                                               @bind="row.DirectScore" />
+                                    }
+                                    else
+                                    {
+                                        @Number(row.DirectScore)
+                                    }
+                                </td>
+                            }
+                            @if (data.Rule.LateSubmission.IsEnabled)
+                            {
+                                <td>
+                                    @if ((saved is null || row.IsEditing) && data.CanEncode)
+                                    {
+                                        <input type="datetime-local" class="form-control form-control-sm"
+                                               disabled="@(busy || confirming || (IsEditingScore && !row.IsEditing))"
+                                               aria-label="@($"{row.Student.StudentNo} actual submission time")"
+                                               @bind="row.SubmittedLocal" />
+                                    }
+                                    else
+                                    {
+                                        @(saved?.SubmittedAtUtc is DateTime submitted ?
+                                            PhilippineTime(new DateTimeOffset(DateTime.SpecifyKind(submitted, DateTimeKind.Utc))) : "—")
+                                    }
+                                </td>
+                                <td>@(displayedSaved?.DaysLate.ToString() ?? preview?.DaysLate.ToString() ?? "—")</td>
+                                <td>@Number(displayedSaved?.DeductionPoints ?? preview?.DeductionPoints)</td>
+                            }
+                            <td>@Number(displayedSaved?.FinalRawScore ?? preview?.FinalRawScore)</td>
+                            <td>@Percentage(displayedSaved?.FinalRawScore ?? preview?.FinalRawScore)</td>
+                            <td>
+                                @if (saved is not null && row.IsEditing)
+                                {
+                                    <span class="badge @(preview is null ? "bg-warning text-dark" : "bg-info text-dark")">
+                                        @(preview is null ? "Check inputs" : "Editing")
+                                    </span>
+                                    <div class="small text-muted mt-1">Previous: @Number(saved.FinalRawScore)</div>
+                                    <div class="d-flex flex-wrap gap-1 mt-2">
+                                        <button type="button" class="btn btn-sm btn-success"
+                                                disabled="@(busy || preview is null)"
+                                                @onclick="() => SaveCorrectionAsync(row)">
+                                            Save Correction
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary"
+                                                disabled="@busy" @onclick="() => CancelCorrection(row)">
+                                            Cancel
+                                        </button>
+                                    </div>
+                                }
+                                else if (saved is not null)
+                                {
+                                    <span class="badge bg-success">@(row.Student.CorrectionNumber > 0 ? "Corrected" : "Saved")</span>
+                                    @if (row.Student.CorrectionNumber > 0)
+                                    {
+                                        <div class="small text-muted mt-1">
+                                            Correction #@row.Student.CorrectionNumber · @PhilippineTime(new DateTimeOffset(DateTime.SpecifyKind(saved.EncodedAtUtc, DateTimeKind.Utc)))
+                                        </div>
+                                    }
+                                    @if (data.CanEncode)
+                                    {
+                                        <div class="mt-2">
+                                            <button type="button" class="btn btn-sm btn-outline-primary"
+                                                    disabled="@(busy || confirming || IsEditingScore || HasPendingNewScores)"
+                                                    @onclick="() => StartCorrection(row)">
+                                                Edit Score
+                                            </button>
+                                        </div>
+                                    }
+                                }
+                                else if (row.HasInput)
+                                {
+                                    <span class="badge @(preview is null ? "bg-warning text-dark" : "bg-info text-dark")">
+                                        @(preview is null ? "Check inputs" : "Unsaved")
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span class="text-muted">Not graded</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (data.CanEncode)
+        {
+            @if (confirming)
+            {
+                <div class="alert alert-warning">
+                    <strong>Confirm first-entry scores for @rows.Count(r => r.HasInput && r.Student.Saved is null) student(s).</strong>
+                    These scores will be visible to linked students. You can correct them later; original entries and corrections cannot be deleted.
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="button" class="btn btn-success" disabled="@busy" @onclick="SaveAsync">Confirm and Save</button>
+                        <button type="button" class="btn btn-outline-secondary" disabled="@busy" @onclick="() => confirming = false">Cancel</button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <button type="button" class="btn btn-primary"
+                        disabled="@(busy || IsEditingScore || !HasPendingNewScores)"
+                        @onclick="PrepareSave">
+                    Save new scores
+                </button>
+            }
+        }
+    }
+}
+
+@code {
+    [Parameter] public int ClassOfferingId { get; set; }
+    [Parameter] public int ItemId { get; set; }
+
+    private TeacherAssessmentService.EncodingPageData? data;
+    private List<RowVm> rows = new();
+    private bool loading = true;
+    private bool busy;
+    private bool confirming;
+    private string? error;
+    private string? success;
+    private int generation;
+    private bool IsEditingScore => rows.Any(r => r.IsEditing);
+    private bool HasPendingNewScores => rows.Any(r => r.Student.Saved is null && r.HasInput);
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var version = ++generation;
+        var classId = ClassOfferingId;
+        var itemId = ItemId;
+        loading = true;
+        confirming = false;
+        error = null;
+        data = null;
+        rows = new();
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var loaded = await AssessmentService.LoadEncodingAsync(actor, classId, itemId);
+            if (version != generation) return;
+            var view = new List<RowVm>();
+            foreach (var student in loaded.Students)
+            {
+                var rubric = student.Saved is null ? null : AssessmentScoreRecordRules.ReadRubric(student.Saved);
+                view.Add(new RowVm
+                {
+                    Student = student,
+                    DirectScore = student.Saved?.DirectScore,
+                    Criteria = loaded.Rule.RubricCriteria.Select((c, i) => new CriterionVm
+                    {
+                        Name = c.Name,
+                        Maximum = c.MaximumPoints,
+                        Score = rubric is not null ? rubric[i] : null
+                    }).ToList(),
+                    SubmittedLocal = student.Saved?.SubmittedAtUtc is DateTime submitted
+                        ? DateTime.SpecifyKind(submitted, DateTimeKind.Utc).AddHours(8) : null
+                });
+            }
+            data = loaded;
+            rows = view;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (version == generation) error = "You are not authorized to access this assessment.";
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (version == generation) error = ex.Message;
+        }
+        catch (Exception)
+        {
+            if (version == generation) error = "Unable to load this assessment. Refresh or contact the administrator.";
+        }
+        finally
+        {
+            if (version == generation) loading = false;
+        }
+    }
+
+    private AssessmentScoringRules.ReportScore? Preview(RowVm row)
+    {
+        if (data is null || (row.Student.Saved is not null && !row.IsEditing) || !row.HasInput) return null;
+        try
+        {
+            var submitted = ToPhilippineSubmission(row.SubmittedLocal);
+            if (data.Rule.LateSubmission.IsEnabled && (!submitted.HasValue || submitted.Value > DateTimeOffset.UtcNow))
+                return null;
+            return AssessmentScoringRules.Calculate(data.Rule, data.State.MaxScore,
+                row.DirectScore, data.Rule.EntryMode == AssessmentEntryMode.Rubric
+                    ? row.Criteria.Select(c => c.Score).ToArray() : null,
+                data.DeadlineUtc, submitted);
+        }
+        catch (Exception) { return null; }
+    }
+
+    private void PrepareSave()
+    {
+        error = success = null;
+        if (data?.CanEncode != true || IsEditingScore) return;
+        var pending = rows.Where(r => r.Student.Saved is null && r.HasInput).ToList();
+        if (pending.Count == 0) return;
+        if (pending.Any(r => Preview(r) is null))
+        {
+            error = "Complete every partially entered row or clear it. Verify raw point limits and real submission times.";
+            return;
+        }
+        confirming = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (data?.CanEncode != true || busy || !confirming || IsEditingScore) return;
+        var current = data;
+        var version = generation;
+        var inputs = rows.Where(r => r.Student.Saved is null && r.HasInput)
+            .Select(r => new TeacherAssessmentService.FirstScoreInput(
+                r.Student.EnrollmentId, r.Student.StudentNo, r.DirectScore,
+                current.Rule.EntryMode == AssessmentEntryMode.Rubric
+                    ? r.Criteria.Select(c => c.Score).ToArray() : null,
+                ToPhilippineSubmission(r.SubmittedLocal))).ToList();
+        busy = true;
+        error = success = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var count = await AssessmentService.SaveFirstScoresAsync(actor,
+                current.Offering.ClassOfferingId, current.ItemId, current.RevisionId,
+                current.RevisionUpdatedAtUtc, current.State, inputs);
+            if (version != generation) return;
+            success = $"Saved {count} new score(s).";
+            await LoadAsync();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (version == generation) error = "You are no longer authorized to encode these scores.";
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (version == generation) error = ex.Message;
+        }
+        catch (Exception)
+        {
+            if (version == generation) error = "Unable to confirm the save. Refresh and verify the stored scores before trying again.";
+        }
+        finally
+        {
+            busy = false;
+            confirming = false;
+        }
+    }
+
+    private void StartCorrection(RowVm row)
+    {
+        if (data?.CanEncode != true || busy || confirming || IsEditingScore ||
+            HasPendingNewScores || row.Student.Saved is null) return;
+        error = success = null;
+        row.IsEditing = true;
+    }
+
+    private void CancelCorrection(RowVm row)
+    {
+        if (busy || row.Student.Saved is not { } saved) return;
+        var rubric = AssessmentScoreRecordRules.ReadRubric(saved);
+        row.DirectScore = saved.DirectScore;
+        row.SubmittedLocal = saved.SubmittedAtUtc is DateTime submitted
+            ? DateTime.SpecifyKind(submitted, DateTimeKind.Utc).AddHours(8) : null;
+        for (int i = 0; i < row.Criteria.Count; i++)
+            row.Criteria[i].Score = rubric is null ? null : rubric[i];
+        row.IsEditing = false;
+        error = null;
+    }
+
+    private async Task SaveCorrectionAsync(RowVm row)
+    {
+        if (data?.CanEncode != true || busy || !row.IsEditing ||
+            row.Student.Saved is not { } saved || Preview(row) is null) return;
+
+        var current = data;
+        var version = generation;
+        var input = new TeacherAssessmentService.FirstScoreInput(
+            row.Student.EnrollmentId, row.Student.StudentNo, row.DirectScore,
+            current.Rule.EntryMode == AssessmentEntryMode.Rubric
+                ? row.Criteria.Select(c => c.Score).ToArray() : null,
+            ToPhilippineSubmission(row.SubmittedLocal));
+        busy = true;
+        error = success = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var changed = await AssessmentService.SaveScoreCorrectionAsync(actor,
+                current.Offering.ClassOfferingId, current.ItemId, current.RevisionId,
+                current.RevisionUpdatedAtUtc, current.State, saved.Id,
+                row.Student.CorrectionNumber, input);
+            if (version != generation) return;
+            success = changed
+                ? "Score corrected. The student's grade is recalculated from the new score."
+                : "No score changes were needed.";
+            await LoadAsync();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (version == generation) error = "You are no longer authorized to correct this score.";
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (version == generation) error = ex.Message;
+        }
+        catch (Exception)
+        {
+            if (version == generation) error = "Unable to confirm the correction. Refresh and verify the current score.";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private string Percentage(decimal? net)
+        => data is not null && net.HasValue
+            ? $"{net.Value / data.State.MaxScore * data.Rule.Multiplier + data.Rule.Base:0.##}%" : "—";
+    private static string Number(decimal? value) => value?.ToString("0.##") ?? "—";
+    private static string Invariant(decimal value) => value.ToString(CultureInfo.InvariantCulture);
+    private static DateTimeOffset? ToPhilippineSubmission(DateTime? local)
+        => local.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(local.Value, DateTimeKind.Unspecified),
+            TimeSpan.FromHours(8)) : null;
+    private static string PhilippineTime(DateTimeOffset time)
+        => time.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd hh:mm tt") + " (PH)";
+
+    private sealed class RowVm
+    {
+        public TeacherAssessmentService.EncodingStudent Student { get; init; } = null!;
+        public decimal? DirectScore { get; set; }
+        public List<CriterionVm> Criteria { get; init; } = new();
+        public DateTime? SubmittedLocal { get; set; }
+        public bool IsEditing { get; set; }
+        public bool HasInput => DirectScore.HasValue || Criteria.Any(c => c.Score.HasValue) || SubmittedLocal.HasValue;
+    }
+    private sealed class CriterionVm
+    {
+        public string Name { get; init; } = "";
+        public decimal Maximum { get; init; }
+        public decimal? Score { get; set; }
+    }
+}

@@ -1,0 +1,1125 @@
+@page "/teacher/classofferings/{ClassOfferingId:int}/edit"
+@rendermode InteractiveServer
+
+@using System.Data
+@using System.Security.Claims
+@using System.Globalization
+@using System.ComponentModel.DataAnnotations
+@using System.Linq
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
+
+@attribute [Authorize(Roles = "Teacher")]
+
+@inject IServiceScopeFactory ScopeFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Edit Class Offering | STRIDE</PageTitle>
+
+<h3>Edit Class Offering</h3>
+
+<a href="/teacher/classofferings"
+   class="btn btn-outline-secondary mb-3">
+
+    Back to My Class Offerings
+
+</a>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        @message
+    </div>
+}
+
+@if (loading)
+{
+    <p>Loading class offering...</p>
+}
+else if (offering is null)
+{
+    <div class="alert alert-warning">
+
+        Class offering not found or access is unavailable.
+
+    </div>
+}
+else
+{
+    <div class="card">
+
+        <div class="card-header">
+
+            <strong>
+                @offering.SubjectCode - @offering.SubjectTitle
+            </strong>
+
+        </div>
+
+        <div class="card-body">
+
+            @if (identityLocked)
+            {
+                <div class="alert alert-info">
+
+                    This class already contains student enrollments
+                    or grading components. Only its schedule
+                    can be modified.
+
+                </div>
+            }
+
+            <EditForm Model="form"
+                      OnValidSubmit="SaveAsync"
+                      FormName="edit-teacher-offering">
+
+                <DataAnnotationsValidator />
+                <ValidationSummary />
+
+                <fieldset disabled="@busy">
+
+                    <!-- CLASS INFORMATION -->
+                    @if (identityLocked)
+                    {
+                        <div class="row mb-3">
+
+                            <div class="col-md-6">
+
+                                <label class="form-label">
+                                    School Year
+                                </label>
+
+                                <p>@offering.SchoolYear</p>
+
+                            </div>
+
+                            <div class="col-md-6">
+
+                                <label class="form-label">
+                                    Term
+                                </label>
+
+                                <p>@offering.Term</p>
+
+                            </div>
+
+                            <div class="col-md-6">
+
+                                <label class="form-label">
+                                    Course, Year and Section
+                                </label>
+
+                                <p>@offering.CourseYearSection</p>
+
+                            </div>
+
+                            <div class="col-md-6">
+
+                                <label class="form-label">
+                                    Class Type
+                                </label>
+
+                                <p>@offering.ClassType</p>
+
+                            </div>
+
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="row">
+
+                            <div class="col-md-6 mb-3">
+
+                                <label class="form-label">
+                                    School Year
+                                </label>
+
+                                <div class="d-flex align-items-center gap-2">
+
+                                    <InputSelect class="form-select"
+                                                 @bind-Value="form.StartYear">
+
+                                        <option value="">
+                                            -- Start Year --
+                                        </option>
+
+                                        @foreach (var year in StartYears)
+                                        {
+                                            <option value="@year">
+                                                @year
+                                            </option>
+                                        }
+
+                                    </InputSelect>
+
+                                    <span>–</span>
+
+                                    <InputSelect class="form-select"
+                                                 @bind-Value="form.EndYear">
+
+                                        <option value="">
+                                            -- End Year --
+                                        </option>
+
+                                        @foreach (var year in EndYears)
+                                        {
+                                            <option value="@year">
+                                                @year
+                                            </option>
+                                        }
+
+                                    </InputSelect>
+
+                                </div>
+
+                                @if (form.StartYear.HasValue &&
+                                     form.EndYear.HasValue &&
+                                     !IsSchoolYearValid)
+                                {
+                                    <div class="text-danger small">
+
+                                        Ending year must be exactly
+                                        one year after starting year.
+
+                                    </div>
+                                }
+
+                            </div>
+
+                            <div class="col-md-6 mb-3">
+
+                                <label class="form-label">
+                                    Term
+                                </label>
+
+                                <InputSelect class="form-select"
+                                             @bind-Value="form.Term">
+
+                                    <option value="">
+                                        -- Select Term --
+                                    </option>
+
+                                    @foreach (var term in TermOptions)
+                                    {
+                                        <option value="@term">
+                                            @term
+                                        </option>
+                                    }
+
+                                </InputSelect>
+
+                            </div>
+
+                        </div>
+
+                        <div class="row">
+
+                            <div class="col-md-6 mb-3">
+
+                                <label class="form-label">
+                                    Course, Year and Section
+                                </label>
+
+                                <InputText class="form-control"
+                                           @bind-Value="form.Section" />
+
+                            </div>
+
+                            <div class="col-md-6 mb-3">
+
+                                <label class="form-label">
+                                    Class Type
+                                </label>
+
+                                <InputSelect class="form-select"
+                                             @bind-Value="form.ClassType">
+
+                                    <option value="@ClassType.Lecture">
+                                        Lecture
+                                    </option>
+
+                                    <option value="@ClassType.Laboratory">
+                                        Laboratory
+                                    </option>
+
+                                </InputSelect>
+
+                            </div>
+
+                        </div>
+                    }
+
+
+                    <!-- EXISTING SCHEDULE -->
+
+                    <div class="alert alert-light border">
+
+                        <strong>Current Schedule:</strong>
+
+                        @(offering.Days ?? "Not set")
+
+                        |
+
+                        @(offering.Time ?? "Not set")
+
+                    </div>
+
+
+                    <!-- CLASS DAY SELECTION GRID -->
+
+                    <div class="mb-4">
+
+                        <label class="form-label">
+                            Class Days
+                        </label>
+
+                        <div style="display: grid;
+                            grid-template-columns:
+                            repeat(auto-fit, minmax(100px, 1fr));
+                            gap: 8px;">
+
+                            @foreach (var day in DayOptions)
+                            {
+                                <button type="button"
+                                        class="btn @(selectedDays.Contains(day.Code)
+                                            ? "btn-primary"
+                                            : "btn-outline-secondary")"
+                                        aria-pressed="@(selectedDays.Contains(day.Code)
+                                            ? "true"
+                                            : "false")"
+                                        @onclick="() => ToggleDay(day.Code)">
+
+                                    @day.Name
+
+                                </button>
+                            }
+
+                        </div>
+
+                        @if (selectedDays.Count > 0)
+                        {
+                            <div class="mt-3">
+
+                                <strong>Selected Schedule:</strong>
+
+                                <span class="badge bg-primary fs-6">
+                                    @DaySchedule
+                                </span>
+
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-secondary ms-2"
+                                        @onclick="ClearDays">
+
+                                    Clear Selection
+
+                                </button>
+
+                            </div>
+                        }
+
+                    </div>
+
+
+                    <!-- TIME SELECTION -->
+
+                    <div class="row">
+
+                        <div class="col-md-6 mb-3">
+
+                            <label class="form-label">
+                                Start Time
+                            </label>
+
+                            <InputSelect class="form-select"
+                                         @bind-Value="form.StartMinutes">
+
+                                <option value="">
+                                    -- Select Start Time --
+                                </option>
+
+                                @foreach (var minutes in TimeOptions)
+                                {
+                                    <option value="@minutes">
+                                        @TimeLabel(minutes)
+                                    </option>
+                                }
+
+                            </InputSelect>
+
+                        </div>
+
+                        <div class="col-md-6 mb-3">
+
+                            <label class="form-label">
+                                End Time
+                            </label>
+
+                            <InputSelect class="form-select"
+                                         @bind-Value="form.EndMinutes">
+
+                                <option value="">
+                                    -- Select End Time --
+                                </option>
+
+                                @foreach (var minutes in TimeOptions)
+                                {
+                                    <option value="@minutes">
+                                        @TimeLabel(minutes)
+                                    </option>
+                                }
+
+                            </InputSelect>
+
+                        </div>
+
+                    </div>
+
+                    @if (form.StartMinutes.HasValue &&
+                         form.EndMinutes.HasValue &&
+                         !IsTimeRangeValid)
+                    {
+                        <div class="alert alert-danger">
+
+                            End time must be later than start time.
+
+                        </div>
+                    }
+
+
+                    <!-- NEW SCHEDULE PREVIEW -->
+                    @if (selectedDays.Count > 0 &&
+                                             IsTimeRangeValid)
+                    {
+                        <div class="alert alert-info">
+
+                            <strong>Updated Schedule:</strong>
+
+                            @DaySchedule
+
+                            |
+
+                            @TimeLabel(form.StartMinutes.GetValueOrDefault())
+
+                            -
+
+                            @TimeLabel(form.EndMinutes.GetValueOrDefault())
+
+                        </div>
+                    }
+
+
+                    <!-- ACTION BUTTONS -->
+
+                    <button type="submit"
+                            class="btn btn-primary">
+
+                        @(busy ? "Saving..." : "Save Changes")
+
+                    </button>
+
+                    <a href="/teacher/classofferings"
+                       class="btn btn-secondary ms-2">
+
+                        Cancel
+
+                    </a>
+
+                </fieldset>
+
+            </EditForm>
+
+        </div>
+
+    </div>
+}
+
+@code {
+
+    [Parameter]
+    public int ClassOfferingId { get; set; }
+
+    private ClassOffering? offering;
+
+    private EditOfferingInput form = new();
+
+    private bool loading = true;
+
+    private bool busy;
+
+    private bool identityLocked;
+
+    private bool isError;
+
+    private string? message;
+
+    private readonly HashSet<string> selectedDays = new();
+
+
+    // ==================================================
+    // SCHOOL YEAR OPTIONS
+    // ==================================================
+
+    private static readonly int[] StartYears =
+        Enumerable.Range(2020, 20).ToArray();
+
+    private static readonly int[] EndYears =
+        Enumerable.Range(2021, 20).ToArray();
+
+
+    // ==================================================
+    // TERM OPTIONS
+    // ==================================================
+
+    private static readonly string[] TermOptions =
+    [
+        "1st Semester",
+        "2nd Semester",
+        "3rd Semester",
+        "4th Semester",
+        "Midyear"
+    ];
+
+
+    // ==================================================
+    // DAY OPTIONS
+    // ==================================================
+
+    private static readonly (string Name, string Code)[] DayOptions =
+    [
+        ("Monday", "M"),
+        ("Tuesday", "T"),
+        ("Wednesday", "W"),
+        ("Thursday", "Th"),
+        ("Friday", "F"),
+        ("Saturday", "S"),
+        ("Sunday", "Sn")
+    ];
+
+
+    // ==================================================
+    // TIME OPTIONS
+    // ==================================================
+
+    private static readonly int[] TimeOptions =
+        Enumerable.Range(0, 33)
+            .Select(i => 360 + i * 30)
+            .ToArray();
+
+
+    // ==================================================
+    // DAY SCHEDULE FORMAT
+    // ==================================================
+
+    private string DaySchedule =>
+        selectedDays.Count == 1
+
+            ? DayOptions
+                .First(d => selectedDays.Contains(d.Code))
+                .Name
+
+            : string.Concat(
+                DayOptions
+                    .Where(d => selectedDays.Contains(d.Code))
+                    .Select(d => d.Code));
+
+
+    // ==================================================
+    // VALIDATION
+    // ==================================================
+
+    private bool IsSchoolYearValid =>
+
+        form.StartYear is int start &&
+
+        form.EndYear is int end &&
+
+        StartYears.Contains(start) &&
+
+        EndYears.Contains(end) &&
+
+        end == start + 1;
+
+
+    private bool IsTimeRangeValid =>
+
+        form.StartMinutes is int start &&
+
+        form.EndMinutes is int end &&
+
+        TimeOptions.Contains(start) &&
+
+        TimeOptions.Contains(end) &&
+
+        end > start;
+
+
+    // ==================================================
+    // FORMAT TIME
+    // ==================================================
+
+    private static string TimeLabel(int minutes)
+    {
+        return TimeOnly
+            .FromTimeSpan(TimeSpan.FromMinutes(minutes))
+            .ToString("h:mm tt", CultureInfo.InvariantCulture);
+    }
+
+
+    // ==================================================
+    // TOGGLE CLASS DAY
+    // ==================================================
+
+    private void ToggleDay(string code)
+    {
+        if (!DayOptions.Any(d => d.Code == code))
+            return;
+
+        if (!selectedDays.Add(code))
+        {
+            selectedDays.Remove(code);
+        }
+    }
+
+
+    private void ClearDays()
+    {
+        selectedDays.Clear();
+    }
+
+
+    // ==================================================
+    // GET APPROVED TEACHER
+    // ==================================================
+
+    private async Task<TeacherProfile?> GetTeacherAsync(
+        ApplicationDbContext db)
+    {
+        var state =
+            await AuthStateProvider.GetAuthenticationStateAsync();
+
+        if (!state.User.IsInRole("Teacher"))
+            return null;
+
+        var userId = state.User
+            .FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        if (string.IsNullOrWhiteSpace(userId))
+            return null;
+
+        return await db.TeacherProfiles
+            .AsNoTracking()
+            .SingleOrDefaultAsync(t =>
+
+                t.UserId == userId &&
+
+                t.ApprovalStatus ==
+                    TeacherApprovalStatus.Approved &&
+
+                t.Department.IsActive &&
+
+                db.Colleges.Any(c =>
+                    c.Id == t.Department.CollegeId &&
+                    c.IsActive));
+    }
+
+
+    // ==================================================
+    // CHECK EXISTING ACADEMIC RECORDS
+    // ==================================================
+
+    private async Task<bool> HasAcademicRecordsAsync(
+        ApplicationDbContext db,
+        int id)
+    {
+        return
+
+            await db.Enrollments
+                .AnyAsync(e => e.ClassOfferingId == id)
+
+            ||
+
+            await db.GradingComponents
+                .AnyAsync(c => c.ClassOfferingId == id);
+    }
+
+
+    // ==================================================
+    // LOAD CLASS OFFERING
+    // ==================================================
+
+    protected override async Task OnParametersSetAsync()
+    {
+        loading = true;
+
+        offering = null;
+
+        message = null;
+
+        selectedDays.Clear();
+
+        form = new EditOfferingInput();
+
+        try
+        {
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            var teacher = await GetTeacherAsync(db);
+
+            if (teacher is null)
+                return;
+
+            offering = await db.ClassOfferings
+                .AsNoTracking()
+                .FirstOrDefaultAsync(o =>
+
+                    o.ClassOfferingId == ClassOfferingId &&
+
+                    o.TeacherProfileId == teacher.Id);
+
+            if (offering is null)
+                return;
+
+            identityLocked = await HasAcademicRecordsAsync(
+                db, ClassOfferingId);
+
+            form.Term = offering.Term;
+
+            form.Section = offering.CourseYearSection;
+
+            form.ClassType = offering.ClassType;
+
+
+            // Load existing school year.
+
+            var years = offering.SchoolYear.Split('-');
+
+            if (years.Length == 2)
+            {
+                if (int.TryParse(years[0], out var startYear) &&
+                    StartYears.Contains(startYear))
+                {
+                    form.StartYear = startYear;
+                }
+
+                if (int.TryParse(years[1], out var endYear) &&
+                    EndYears.Contains(endYear))
+                {
+                    form.EndYear = endYear;
+                }
+            }
+
+
+            // Load existing class days and time.
+
+            bool daysLoaded = LoadExistingDays(offering.Days);
+
+            bool timeLoaded = LoadExistingTime(offering.Time);
+
+            if (!daysLoaded || !timeLoaded)
+            {
+                ShowMessage(
+                    "Some existing schedule values could not be " +
+                    "loaded into the new format. Please select " +
+                    "the correct days and times before saving.",
+                    true);
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger(
+                "TeacherClassOfferingEdit")
+                .LogError(ex, "Unable to load class offering.");
+
+            offering = null;
+
+            ShowMessage(
+                "Unable to load the class offering.",
+                true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+
+    // ==================================================
+    // LOAD EXISTING DAYS
+    // Supports full day names and combinations like TThS
+    // ==================================================
+
+    private bool LoadExistingDays(string? storedDays)
+    {
+        selectedDays.Clear();
+
+        if (string.IsNullOrWhiteSpace(storedDays))
+            return false;
+
+        var parts = storedDays.Split(
+            new[] { ',', ' ', ';', '/' },
+            StringSplitOptions.RemoveEmptyEntries |
+            StringSplitOptions.TrimEntries);
+
+        foreach (var part in parts)
+        {
+            var fullDay = DayOptions.FirstOrDefault(d =>
+
+                string.Equals(
+                    d.Name,
+                    part,
+                    StringComparison.OrdinalIgnoreCase));
+
+            if (fullDay.Code is not null)
+            {
+                selectedDays.Add(fullDay.Code);
+
+                continue;
+            }
+
+            var remaining = part;
+
+            while (remaining.Length > 0)
+            {
+                var match = DayOptions
+                    .OrderByDescending(d => d.Code.Length)
+                    .FirstOrDefault(d =>
+
+                        remaining.StartsWith(
+                            d.Code,
+                            StringComparison.OrdinalIgnoreCase));
+
+                if (match.Code is null)
+                {
+                    selectedDays.Clear();
+
+                    return false;
+                }
+
+                selectedDays.Add(match.Code);
+
+                remaining =
+                    remaining[match.Code.Length..];
+            }
+        }
+
+        return selectedDays.Count > 0;
+    }
+
+
+    // ==================================================
+    // LOAD EXISTING TIME
+    // ==================================================
+
+    private bool LoadExistingTime(string? storedTime)
+    {
+        if (string.IsNullOrWhiteSpace(storedTime))
+            return false;
+
+        var parts = storedTime.Split(
+            new[] { '-', '–', '—' },
+            StringSplitOptions.RemoveEmptyEntries |
+            StringSplitOptions.TrimEntries);
+
+        if (parts.Length != 2)
+            return false;
+
+        if (!TimeOnly.TryParse(
+                parts[0],
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var start))
+        {
+            return false;
+        }
+
+        if (!TimeOnly.TryParse(
+                parts[1],
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var end))
+        {
+            return false;
+        }
+
+        var startMinutes = start.Hour * 60 + start.Minute;
+
+        var endMinutes = end.Hour * 60 + end.Minute;
+
+        if (!TimeOptions.Contains(startMinutes) ||
+
+            !TimeOptions.Contains(endMinutes) ||
+
+            endMinutes <= startMinutes ||
+
+            start.Second != 0 ||
+
+            end.Second != 0)
+        {
+            return false;
+        }
+
+        form.StartMinutes = startMinutes;
+
+        form.EndMinutes = endMinutes;
+
+        return true;
+    }
+
+
+    // ==================================================
+    // SAVE CHANGES
+    // ==================================================
+
+    private async Task SaveAsync()
+    {
+        if (busy || offering is null)
+            return;
+
+        busy = true;
+
+        message = null;
+
+        try
+        {
+            if (selectedDays.Count == 0)
+            {
+                ShowMessage(
+                    "Select at least one class day.",
+                    true);
+
+                return;
+            }
+
+            if (!IsTimeRangeValid)
+            {
+                ShowMessage(
+                    "End time must be later than start time.",
+                    true);
+
+                return;
+            }
+
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            await using var transaction =
+                await db.Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable);
+
+            var teacher = await GetTeacherAsync(db);
+
+            if (teacher is null)
+            {
+                offering = null;
+
+                ShowMessage(
+                    "Teacher access is unavailable.",
+                    true);
+
+                return;
+            }
+
+            var entity = await db.ClassOfferings
+                .FirstOrDefaultAsync(o =>
+
+                    o.ClassOfferingId == ClassOfferingId &&
+
+                    o.TeacherProfileId == teacher.Id);
+
+            if (entity is null)
+            {
+                offering = null;
+
+                ShowMessage(
+                    "Class offering not found or access is unavailable.",
+                    true);
+
+                return;
+            }
+
+
+            // Recheck academic records before saving.
+
+            var hasRecords = await HasAcademicRecordsAsync(
+                db, ClassOfferingId);
+
+            if (hasRecords && !identityLocked)
+            {
+                ShowMessage(
+                    "Academic records were added to this class. " +
+                    "Reload the page before making changes.",
+                    true);
+
+                return;
+            }
+
+
+            // Modify class identity only when no
+            // student enrollments or grading components exist.
+
+            if (!identityLocked && !hasRecords)
+            {
+                if (!IsSchoolYearValid ||
+                    !TermOptions.Contains(form.Term) ||
+                    string.IsNullOrWhiteSpace(form.Section) ||
+                    !Enum.IsDefined(form.ClassType))
+                {
+                    ShowMessage(
+                        "Please provide valid class information.",
+                        true);
+
+                    return;
+                }
+
+                var schoolYear =
+                    $"{form.StartYear}-{form.EndYear}";
+
+                var section =
+                    form.Section.Trim().ToUpperInvariant();
+
+                var duplicate = await db.ClassOfferings
+                    .AnyAsync(o =>
+
+                        o.ClassOfferingId != ClassOfferingId &&
+
+                        o.TeacherProfileId == teacher.Id &&
+
+                        (
+                            (
+                                entity.SubjectCatalogId != null &&
+
+                                o.SubjectCatalogId ==
+                                    entity.SubjectCatalogId
+                            )
+
+                            ||
+
+                            (
+                                (
+                                    entity.SubjectCatalogId == null ||
+
+                                    o.SubjectCatalogId == null
+                                )
+
+                                &&
+
+                                o.SubjectCode == entity.SubjectCode
+                            )
+                        ) &&
+
+                        o.SchoolYear == schoolYear &&
+
+                        o.Term == form.Term &&
+
+                        o.CourseYearSection == section &&
+
+                        o.ClassType == form.ClassType);
+
+                if (duplicate)
+                {
+                    ShowMessage(
+                        "A class offering with these details already exists.",
+                        true);
+
+                    return;
+                }
+
+                entity.SchoolYear = schoolYear;
+
+                entity.Term = form.Term;
+
+                entity.CourseYearSection = section;
+
+                entity.ClassType = form.ClassType;
+            }
+
+
+            // Schedule can be modified even when
+            // existing academic records are present.
+
+            entity.Days = DaySchedule;
+
+            entity.Time =
+                $"{TimeLabel(form.StartMinutes.GetValueOrDefault())} - " +
+                $"{TimeLabel(form.EndMinutes.GetValueOrDefault())}";
+
+            await db.SaveChangesAsync();
+
+            await transaction.CommitAsync();
+
+            offering = entity;
+
+            identityLocked = hasRecords || identityLocked;
+
+            ShowMessage(
+                "Class offering successfully updated.",
+                false);
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger(
+                "TeacherClassOfferingEdit")
+                .LogError(ex, "Unable to save class offering.");
+
+            ShowMessage(
+                "Unable to save the class offering.",
+                true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+
+    // ==================================================
+    // STATUS MESSAGE
+    // ==================================================
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+
+        isError = error;
+    }
+
+
+    // ==================================================
+    // FORM INPUT MODEL
+    // ==================================================
+
+    private sealed class EditOfferingInput
+    {
+        public int? StartYear { get; set; }
+
+        public int? EndYear { get; set; }
+
+        public string Term { get; set; } = string.Empty;
+
+        public string Section { get; set; } = string.Empty;
+
+        public ClassType ClassType { get; set; }
+            = ClassType.Lecture;
+
+        [Required(ErrorMessage = "Select a start time.")]
+        public int? StartMinutes { get; set; }
+
+        [Required(ErrorMessage = "Select an end time.")]
+        public int? EndMinutes { get; set; }
+    }
+}

@@ -1,0 +1,225 @@
+@page "/teacher/performance-targets"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using Microsoft.JSInterop
+@using GradeProgressMonitoring.Services
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject ILogger<TeacherPerformanceTargets> Logger
+
+<PageTitle>Performance Targets (IPCR) | STRIDE</PageTitle>
+<h3>Reference Performance Targets (IPCR)</h3>
+<a class="btn btn-outline-secondary mb-3" href="@PerformanceWorkspaceLink">Back to Faculty Performance</a>
+<p class="text-muted">Prepare an editable Individual Performance Commitment and Review draft for a half-year reporting period.</p>
+
+<div class="alert alert-info">
+    The reference objectives and supporting documents come from the supplied 2025 TUP form. Confirm that the indicators and thresholds apply to the selected reporting period before submitting. The system does not issue approvals or official ratings at this stage.
+</div>
+<div class="card mb-3">
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label" for="performance-year">Reporting year</label>
+                <input id="performance-year" type="number" min="2000" max="2099" class="form-control" @bind="year" disabled="@busy" />
+            </div>
+            <div class="col-md-5">
+                <label class="form-label" for="performance-half">Reporting period</label>
+                <select id="performance-half" class="form-select" @bind="half" disabled="@busy">
+                    <option value="1">January – June (first half)</option>
+                    <option value="2">July – December (second half)</option>
+                </select>
+            </div>
+            <div class="col-md-4">
+                <button class="btn btn-primary" @onclick="LoadAsync" disabled="@busy">Load Period</button>
+            </div>
+        </div>
+        <div class="small text-muted mt-2">Loading a period replaces unsaved edits. This period is separate from the academic semester.</div>
+    </div>
+</div>
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(error ? "alert-danger" : "alert-success")" role="status">@message</div>
+}
+@if (draft is not null)
+{
+    <div class="card mb-3">
+        <div class="card-header d-flex justify-content-between flex-wrap gap-2">
+            <strong>@FacultyPerformanceCatalog.PeriodLabel(draft.Year, draft.Half)</strong>
+            <span class="badge bg-secondary">Draft @(draft.Revision == 0 ? "— not saved" : $"— revision {draft.Revision}")</span>
+        </div>
+        <div class="card-body">
+            <strong>@draft.Profile.InstructorName</strong>
+            <div>@draft.Profile.Department — @draft.Profile.College</div>
+            <div>@(draft.Profile.FacultyPosition ?? "[NEEDS INPUT: current faculty position]") <a class="ms-1 small" href="/teacher/faculty-profile">My Faculty Profile</a></div>
+            <div class="row g-2 mt-2">
+                <div class="col-md-6">
+                    <label class="form-label" for="performance-rater">Proposed rater / approving official</label>
+                    <input id="performance-rater" class="form-control" @bind="raterName" maxlength="150" disabled="@busy" placeholder="Enter the confirmed name" />
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="performance-rater-position">Rater's position</label>
+                    <input id="performance-rater-position" class="form-control" @bind="raterPosition" maxlength="150" disabled="@busy" placeholder="Enter the confirmed designation" />
+                </div>
+            </div>
+            <p class="small text-muted mt-2 mb-0">The named rater is for the exported unsigned form; this does not assign permissions, indicate approval or create a signature.</p>
+        </div>
+    </div>
+
+    @if (draft.CatalogVersion != FacultyPerformanceCatalog.Version)
+    {
+        <div class="alert alert-warning">This saved draft belongs to an earlier indicator catalog. A reviewed migration is required before editing.</div>
+    }
+    else
+    {
+        <p class="small text-muted">Select the measures that apply to you. Enter your own planned quantity or outcome, scope and due date for each selected measure. Nothing is counted as accomplished yet.</p>
+        @foreach (var group in FacultyPerformanceCatalog.Groups)
+        {
+            var more = edits[group.Id + "-OTHER"];
+            <section class="card mb-3" @key="group.Id">
+                <div class="card-header">
+                    <div class="small text-muted">@group.Function</div>
+                    <strong>@group.Label</strong>
+                    <div class="small">@group.Reference</div>
+                </div>
+                <div class="card-body">
+                    @foreach (var item in group.Indicators)
+                    {
+                        var edit = edits[item.Id];
+                        <div class="border-bottom pb-3 mb-3" @key="item.Id">
+                            <div class="form-check">
+                                <input id="@($"ipcr-{item.Id}")" type="checkbox" class="form-check-input" @bind="edit.Selected" disabled="@busy" />
+                                <label for="@($"ipcr-{item.Id}")" class="form-check-label"><strong>@DimensionLabel(item.Dimension)</strong> — @item.Measure</label>
+                            </div>
+                            @if (edit.Selected)
+                            {
+                                <label class="small form-label mt-2" for="@($"ipcr-text-{item.Id}")">Your target commitment</label>
+                                <textarea id="@($"ipcr-text-{item.Id}")" class="form-control" rows="2" maxlength="750" @bind="edit.Text" @bind:event="oninput" disabled="@busy" placeholder="Enter a measurable commitment and deadline"></textarea>
+                            }
+                        </div>
+                    }
+                    @if (group.Id == "A" && GroupAMissingDimensions)
+                    {
+                        <div class="alert alert-warning py-2">The supplied form requires at least one measure each for E, Q and T when this group applies. Complete the remaining applicable dimensions before seeking approval.</div>
+                    }
+                    <label class="form-label" for="@($"ipcr-other-{group.Id}")">Additional proposed commitment (optional)</label>
+                    <textarea id="@($"ipcr-other-{group.Id}")" class="form-control" rows="2" maxlength="750"
+                              @bind="more.Text" @bind:event="oninput" disabled="@busy" placeholder="Enter any other proposed task; confirm its applicable measure with your reviewer"></textarea>
+                </div>
+            </section>
+        }
+        <div class="card mb-3">
+            <div class="card-body">
+                <strong>@SelectedCount selected commitments</strong>
+                <p class="small text-muted mt-1">Save the reference targets, then return to Faculty Performance to include any administrative assignments and generate your complete editable Word report.</p>
+                <div class="d-flex gap-2 flex-wrap">
+                    <button class="btn btn-primary" disabled="@busy" @onclick="SaveOnlyAsync">Save Draft</button>
+                    <a class="btn btn-outline-secondary" href="@PerformanceWorkspaceLink">Return to Faculty Performance (IPCR)</a>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private int year = DateTime.UtcNow.AddHours(8).Month == 12 ? DateTime.UtcNow.AddHours(8).Year + 1 : DateTime.UtcNow.AddHours(8).Year;
+    private int half = DateTime.UtcNow.AddHours(8).Month is >= 7 and <= 11 ? 2 : 1;
+    private TeacherAssessmentService.PerformanceDraft? draft;
+    private string raterName = "", raterPosition = "";
+    private bool busy, error;
+    private string? message;
+    private readonly Dictionary<string, Edit> edits = new(StringComparer.Ordinal);
+    private sealed class Edit
+    {
+        public bool Selected { get; set; }
+        public string Text { get; set; } = "";
+    }
+    private int SelectedCount => edits.Count(e => e.Key.EndsWith("-OTHER", StringComparison.Ordinal)
+        ? !string.IsNullOrWhiteSpace(e.Value.Text) : e.Value.Selected);
+    private bool GroupAMissingDimensions
+    {
+        get
+        {
+            var selected = FacultyPerformanceCatalog.Groups[0].Indicators.Where(i => edits[i.Id].Selected).ToList();
+            return selected.Count > 0 && selected.Select(i => i.Dimension).Distinct().Count() < 3;
+        }
+    }
+
+    [SupplyParameterFromQuery(Name = "year")] public int? RequestedYear { get; set; }
+    [SupplyParameterFromQuery(Name = "half")] public int? RequestedHalf { get; set; }
+    private string PerformanceWorkspaceLink => draft is null ? "/teacher/faculty-performance"
+        : $"/teacher/faculty-performance?year={draft.Year}&half={draft.Half}";
+    protected override Task OnInitializedAsync()
+    {
+        if (RequestedYear is >= 2000 and <= 2099) year = RequestedYear.Value;
+        if (RequestedHalf is 1 or 2) half = RequestedHalf.Value;
+        return LoadAsync();
+    }
+    private async Task LoadAsync()
+    {
+        if (busy) return;
+        busy = true; error = false; message = null; draft = null; edits.Clear();
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            draft = await AssessmentService.GetPerformanceDraftAsync(actor, year, half);
+            raterName = draft.RaterName ?? "";
+            raterPosition = draft.RaterPosition ?? "";
+            foreach (var group in FacultyPerformanceCatalog.Groups)
+            {
+                foreach (var item in group.Indicators)
+                {
+                    var saved = draft.Targets.FirstOrDefault(t => t.IndicatorId == item.Id);
+                    edits[item.Id] = new Edit { Selected = saved is not null, Text = saved?.Commitment ?? "" };
+                }
+                var other = draft.Targets.FirstOrDefault(t => t.IndicatorId == group.Id + "-OTHER");
+                edits[group.Id + "-OTHER"] = new Edit { Text = other?.Commitment ?? "" };
+            }
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+
+    private static string DimensionLabel(string d) => d switch { "E" => "Efficiency (E)", "Q" => "Quality (Q)", "T" => "Timeliness (T)", _ => d };
+    private Task SaveOnlyAsync() => SaveAsync(false);
+    private Task SaveAndDownloadAsync() => SaveAsync(true);
+    private async Task SaveAsync(bool download)
+    {
+        var loaded = draft;
+        if (busy || loaded is null) return;
+        busy = true; message = null; error = false;
+        try
+        {
+            if (loaded.Year != year || loaded.Half != half)
+                throw new InvalidOperationException("Load the selected reporting period before saving.");
+            var inputs = edits.Where(e => e.Key.EndsWith("-OTHER", StringComparison.Ordinal)
+                ? !string.IsNullOrWhiteSpace(e.Value.Text) : e.Value.Selected)
+                .Select(e => new TeacherAssessmentService.PerformanceTargetInput(e.Key, e.Value.Text)).ToList();
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            var saved = await AssessmentService.SavePerformanceDraftAsync(actor, year, half, loaded.Revision, raterName, raterPosition, inputs);
+            draft = saved;
+            message = "Performance draft saved.";
+            if (download)
+            {
+                var bytes = PerformanceTargetDocument.Build(saved);
+                using var stream = new MemoryStream(bytes);
+                using var reference = new DotNetStreamReference(stream);
+                await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/ifar-download.js");
+                await module.InvokeVoidAsync("downloadIfar", $"IPCR-{saved.Year}-H{saved.Half}-Draft.docx", reference);
+                message = "Performance draft saved and editable Word file generated.";
+            }
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+    private void ShowError(Exception ex)
+    {
+        error = true;
+        if (ex is UnauthorizedAccessException) { draft = null; edits.Clear(); message = "This performance draft is not available to your account."; }
+        else if (ex is InvalidOperationException) message = ex.Message;
+        else { Logger.LogError(ex, "Performance target operation failed"); message = "Could not complete the operation. Reload the period and try again."; }
+    }
+}

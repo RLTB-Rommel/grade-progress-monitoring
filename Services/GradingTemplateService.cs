@@ -17,156 +17,297 @@ namespace GradeProgressMonitoring.Services
             _db = db;
         }
 
+        // Retained for compatibility with the old Admin configuration page.
         public sealed record ComponentConfig(
             ComponentType ComponentType,
             bool IsEnabled,
-            decimal WeightPercent
-        );
+            decimal WeightPercent);
 
-        /// <summary>
-        /// Creates/updates grading components for a class offering and auto-generates items.
-        /// </summary>
-        public async Task ApplyTemplateAsync(
+        // The former direct-save route must not bypass approval.
+        public Task ApplyTemplateAsync(
             int classOfferingId,
             IReadOnlyList<ComponentConfig> configs,
             bool openAllItemsForEncoding = true)
         {
-            var enabled = configs.Where(c => c.IsEnabled).ToList();
-            var totalWeight = enabled.Sum(c => c.WeightPercent);
+            return Task.FromException(new InvalidOperationException(
+                "Direct grading configuration is disabled. " +
+                "Use the department head approval and activation workflow."));
+        }
 
-            if (enabled.Count == 0)
-                throw new InvalidOperationException("At least one grading component must be enabled.");
+        // Called only by the future authorized revision activation workflow,
+        // after it verifies approval, presentation, ownership and revision state.
+        // The caller must use this same DbContext and transaction.
+        // This method prepares changes but does NOT call SaveChanges.
+        internal async Task PrepareTemplateAsync(
+            int classOfferingId,
+            GradingConfigurationDefinition configuration)
+        {
+            GradingConfigurationRules.ValidateOrThrow(configuration);
 
-            // Allow small decimal tolerance
-            if (Math.Abs(totalWeight - 100m) > 0.01m)
+            if (_db.Database.CurrentTransaction is null)
                 throw new InvalidOperationException(
-                    $"Enabled component weights must total 100. Current total: {totalWeight}");
+                    "Grading template activation requires a database transaction.");
 
             var offering = await _db.ClassOfferings
                 .Include(c => c.Components)
-                    .ThenInclude(gc => gc.Items)
+                    .ThenInclude(c => c.Items)
                 .Include(c => c.Components)
-                    .ThenInclude(gc => gc.LabRubricCriteria)
+                    .ThenInclude(c => c.LabRubricCriteria)
                 .FirstOrDefaultAsync(c => c.ClassOfferingId == classOfferingId);
 
             if (offering is null)
                 throw new InvalidOperationException("Class offering not found.");
 
-            // Upsert components
-            foreach (var cfg in configs)
-            {
-                var existing = offering.Components
-                    .FirstOrDefault(x => x.ComponentType == cfg.ComponentType);
+            if (offering.ClassType != ClassType.Lecture &&
+                offering.ClassType != ClassType.Laboratory)
+                throw new InvalidOperationException("Invalid class type.");
 
-                if (existing is null)
+            if (offering.Components.Any(c => !Enum.IsDefined(c.ComponentType)))
+                throw new InvalidOperationException(
+                    "An existing grading component has an invalid type.");
+
+            if (offering.Components
+                .GroupBy(c => c.ComponentType)
+                .Any(g => g.Count() > 1))
+            {
+                throw new InvalidOperationException(
+                    "Duplicate grading components require review.");
+            }
+
+            foreach (var rule in configuration.Components)
+            {
+                var component = offering.Components
+                    .FirstOrDefault(c => c.ComponentType == rule.ComponentType);
+
+                if (component is null)
                 {
-                    existing = new GradingComponent
+                    // Do not create new disabled components unnecessarily.
+                    if (!rule.IsEnabled)
+                        continue;
+
+                    component = new GradingComponent
                     {
                         ClassOfferingId = offering.ClassOfferingId,
-                        ComponentType = cfg.ComponentType
+                        ComponentType = rule.ComponentType
                     };
-                    offering.Components.Add(existing);
+
+                    offering.Components.Add(component);
                 }
 
-                existing.IsEnabled = cfg.IsEnabled;
-                existing.WeightPercent = cfg.IsEnabled ? cfg.WeightPercent : 0m;
-            }
+                component.IsEnabled = rule.IsEnabled;
+                component.WeightPercent = rule.IsEnabled
+                    ? rule.WeightPercent
+                    : 0m;
 
-            // Generate items and rubric where applicable
-            foreach (var comp in offering.Components.Where(c => c.IsEnabled))
-            {
-                EnsureItems(comp, offering.ClassType, openAllItemsForEncoding);
-                EnsureLabRubricCriteria(comp, offering.ClassType);
-            }
+                if (!rule.IsEnabled)
+                {
+                    // Preserve assessments and scores, but close encoding.
+                    foreach (var item in component.Items)
+                        item.IsOpenForEncoding = false;
 
-            await _db.SaveChangesAsync();
+                    continue;
+                }
+
+                EnsureItems(component, offering.ClassType, rule);
+                // Version 1 keeps its legacy rubric definitions. Version 2 uses
+                // the approved snapshot; never regenerate or overwrite old criteria.
+                if (configuration.SchemaVersion == 1)
+                    EnsureLabRubricCriteria(component, offering.ClassType);
+
+                // Any newly activated revision requires a fresh opening check.
+                // A previously confirmed maximum may be incompatible with the
+                // proposed rubric, or a newly enabled penalty may need a deadline.
+                foreach (var item in component.Items)
+                    item.IsOpenForEncoding = false;
+            }
         }
 
-        private static void EnsureItems(
-            GradingComponent comp,
-            ClassType classType,
-            bool openAll)
+        private static ComponentItem? EnsureItem(
+            GradingComponent component,
+            string label,
+            int orderNo,
+            AssessmentPeriod period = AssessmentPeriod.None,
+            QuizKind kind = QuizKind.None,
+            bool createIfMissing = true)
         {
-            void AddIfMissing(string label, int orderNo, decimal maxScore = 100m)
-            {
-                if (comp.Items.Any(i => i.Label == label)) return;
+            // Match the old template label or an existing explicit
+            // classification so a renamed exam/quiz is not duplicated.
+            var matches = component.Items.Where(i =>
+                string.Equals(i.Label, label, StringComparison.OrdinalIgnoreCase)
+                || (period != AssessmentPeriod.None &&
+                    i.Period == period && i.Kind == kind))
+                .ToList();
 
-                comp.Items.Add(new ComponentItem
+            if (matches.Count > 1)
+                throw new InvalidOperationException(
+                    $"Duplicate assessment requires review: {label}.");
+
+            var item = matches.SingleOrDefault();
+
+            if (item is null)
+            {
+                if (!createIfMissing)
+                    return null;
+
+                item = new ComponentItem
                 {
                     Label = label,
                     OrderNo = orderNo,
-                    MaxScore = maxScore,
-                    IsOpenForEncoding = openAll
-                });
+                    Period = period,
+                    Kind = kind,
+                    MaxScore = 100m,
+
+                    IsMaxScoreConfirmed = false,
+                    IsOpenForEncoding = false
+                };
+
+                component.Items.Add(item);
+                return item;
             }
 
-            switch (comp.ComponentType)
+            // Classify legacy template items without resetting their scores,
+            // maximum scores, confirmation records, labels or ordering.
+            if (period != AssessmentPeriod.None)
+            {
+                if (item.Period != AssessmentPeriod.None &&
+                    item.Period != period)
+                    throw new InvalidOperationException(
+                        $"Conflicting examination period: {item.Label}.");
+
+                item.Period = period;
+            }
+
+            if (item.Kind != QuizKind.None && item.Kind != kind)
+                throw new InvalidOperationException(
+                    $"Conflicting quiz classification: {item.Label}.");
+
+            if (kind != QuizKind.None)
+                item.Kind = kind;
+
+            return item;
+        }
+
+        private static void EnsureItems(
+            GradingComponent component,
+            ClassType classType,
+            ComponentGradingRule rule)
+        {
+            switch (component.ComponentType)
             {
                 case ComponentType.Attendance:
                 case ComponentType.Activity:
                 case ComponentType.Recitation:
-                    for (int w = 1; w <= 18; w++)
-                        AddIfMissing($"Week {w:00}", w);
+
+                    for (int week = 1; week <= 18; week++)
+                        EnsureItem(component, $"Week {week:00}", week);
+
                     break;
 
                 case ComponentType.Quizzes:
-                    var quizLabels = new[]
+
+                    var periods = new[]
                     {
-                        "Prelim - Short Quiz",
-                        "Prelim - Long Quiz",
-                        "Prelim - Consideration Quiz",
-                        "Midterm - Short Quiz",
-                        "Midterm - Long Quiz",
-                        "Midterm - Consideration Quiz",
-                        "Finals - Short Quiz",
-                        "Finals - Long Quiz",
-                        "Finals - Consideration Quiz"
+                        (Period: AssessmentPeriod.Prelim, Name: "Prelim"),
+                        (Period: AssessmentPeriod.Midterm, Name: "Midterm"),
+                        (Period: AssessmentPeriod.Finals, Name: "Finals")
                     };
-                    for (int i = 0; i < quizLabels.Length; i++)
-                        AddIfMissing(quizLabels[i], i + 1);
+
+                    bool useConsideration = rule.CalculationMode ==
+                        GradeCalculationMode.QuizReplacement;
+
+                    int order = 1;
+
+                    foreach (var period in periods)
+                    {
+                        EnsureItem(component,
+                            $"{period.Name} - Short Quiz",
+                            order++, period.Period, QuizKind.Short);
+
+                        EnsureItem(component,
+                            $"{period.Name} - Long Quiz",
+                            order++, period.Period, QuizKind.Long);
+
+                        var consideration = EnsureItem(component,
+                            $"{period.Name} - Consideration Quiz",
+                            order++, period.Period, QuizKind.Consideration,
+                            createIfMissing: useConsideration);
+
+                        // Preserve an existing consideration quiz
+                        // even if replacement is disabled in a new revision.
+                        if (!useConsideration && consideration is not null)
+                            consideration.IsOpenForEncoding = false;
+                    }
+
                     break;
 
                 case ComponentType.MajorOrPractical:
+
                     if (classType == ClassType.Lecture)
                     {
-                        AddIfMissing("Prelim Exam", 1);
-                        AddIfMissing("Midterm Exam", 2);
-                        AddIfMissing("Final Exam", 3);
+                        EnsureItem(component, "Prelim Exam", 1,
+                            AssessmentPeriod.Prelim);
+
+                        EnsureItem(component, "Midterm Exam", 2,
+                            AssessmentPeriod.Midterm);
+
+                        EnsureItem(component, "Final Exam", 3,
+                            AssessmentPeriod.Finals);
                     }
                     else
                     {
-                        AddIfMissing("Practical Test 1", 1);
-                        AddIfMissing("Practical Test 2", 2);
-                        AddIfMissing("Practical Test 3", 3);
+                        EnsureItem(component, "Practical Test 1", 1,
+                            AssessmentPeriod.Prelim);
+
+                        EnsureItem(component, "Practical Test 2", 2,
+                            AssessmentPeriod.Midterm);
+
+                        EnsureItem(component, "Practical Test 3", 3,
+                            AssessmentPeriod.Finals);
                     }
+
                     break;
 
                 case ComponentType.ReportingOrProject:
-                    AddIfMissing(
-                        classType == ClassType.Lecture ? "Reporting" : "Final Project",
+
+                    EnsureItem(component,
+                        classType == ClassType.Lecture
+                            ? "Reporting"
+                            : "Final Project",
                         1);
+
                     break;
             }
         }
 
         private static void EnsureLabRubricCriteria(
-            GradingComponent comp,
+            GradingComponent component,
             ClassType classType)
         {
-            if (classType != ClassType.Laboratory) return;
-            if (comp.ComponentType != ComponentType.Activity) return;
-            if (comp.LabRubricCriteria.Any()) return;
+            if (classType != ClassType.Laboratory)
+                return;
 
-            comp.LabRubricCriteria.Add(new LabRubricCriterion { Name = "Performance", WeightPercent = 10m });
-            comp.LabRubricCriteria.Add(new LabRubricCriterion { Name = "Results and Discussion", WeightPercent = 20m });
-            comp.LabRubricCriteria.Add(new LabRubricCriterion { Name = "Data Analysis", WeightPercent = 20m });
-            comp.LabRubricCriteria.Add(new LabRubricCriterion { Name = "Conclusion", WeightPercent = 20m });
-            comp.LabRubricCriteria.Add(new LabRubricCriterion { Name = "Laboratory Assessment", WeightPercent = 30m });
+            if (component.ComponentType != ComponentType.Activity)
+                return;
+
+            if (component.LabRubricCriteria.Any())
+                return;
+
+            component.LabRubricCriteria.Add(new LabRubricCriterion
+            { Name = "Performance", WeightPercent = 10m });
+
+            component.LabRubricCriteria.Add(new LabRubricCriterion
+            { Name = "Results and Discussion", WeightPercent = 20m });
+
+            component.LabRubricCriteria.Add(new LabRubricCriterion
+            { Name = "Data Analysis", WeightPercent = 20m });
+
+            component.LabRubricCriteria.Add(new LabRubricCriterion
+            { Name = "Conclusion", WeightPercent = 20m });
+
+            component.LabRubricCriteria.Add(new LabRubricCriterion
+            { Name = "Laboratory Assessment", WeightPercent = 30m });
         }
 
-        /// <summary>
-        /// UI helper: display names per class type.
-        /// </summary>
         public static string GetComponentDisplayName(
             ComponentType componentType,
             ClassType classType)
@@ -174,14 +315,26 @@ namespace GradeProgressMonitoring.Services
             return componentType switch
             {
                 ComponentType.Attendance => "Attendance",
+
                 ComponentType.Activity =>
-                    classType == ClassType.Lecture ? "In-Class Activities" : "Laboratory Activity",
+                    classType == ClassType.Lecture
+                        ? "In-Class Activities"
+                        : "Laboratory Activity",
+
                 ComponentType.Recitation => "Recitation",
+
                 ComponentType.Quizzes => "Quizzes",
+
                 ComponentType.MajorOrPractical =>
-                    classType == ClassType.Lecture ? "Major Exams" : "Practical Tests",
+                    classType == ClassType.Lecture
+                        ? "Major Exams"
+                        : "Practical Tests",
+
                 ComponentType.ReportingOrProject =>
-                    classType == ClassType.Lecture ? "Reporting" : "Final Project",
+                    classType == ClassType.Lecture
+                        ? "Reporting"
+                        : "Final Project",
+
                 _ => componentType.ToString()
             };
         }

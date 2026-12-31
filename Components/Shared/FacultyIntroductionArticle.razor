@@ -1,0 +1,62 @@
+@namespace GradeProgressMonitoring.Components.Shared
+@using Microsoft.AspNetCore.Components
+@using System.Text.RegularExpressions
+@using System.Linq
+@using System
+
+<article class="intro-article">
+    <header class="intro-article-heading">
+        @if (!string.IsNullOrWhiteSpace(SubjectLabel))
+        {
+            <p class="intro-course">@SubjectLabel</p>
+        }
+        <h1>Allow Me to Introduce Myself</h1>
+        <div class="intro-byline">
+            <strong>@InstructorName</strong>
+            @if (!string.IsNullOrWhiteSpace(Affiliation))
+            {
+                <span>@Affiliation</span>
+            }
+        </div>
+    </header>
+
+    @if (paragraphs.Length == 0)
+    {
+        <p class="intro-empty">Your introduction will appear here after you generate or write it.</p>
+    }
+    else
+    {
+        @for (var i = 0; i < paragraphs.Length; i++)
+        {
+            <p class="intro-paragraph">@paragraphs[i]</p>
+            @if (i == Math.Min(1, paragraphs.Length - 1) && !string.IsNullOrWhiteSpace(PhotoBase64))
+            {
+                <figure class="intro-photo">
+                    <img src="@("data:image/jpeg;base64," + PhotoBase64)"
+                         alt="@(string.IsNullOrWhiteSpace(PhotoCaption) ? "Photograph shared by the instructor" : PhotoCaption)"
+                         loading="lazy" />
+                    @if (!string.IsNullOrWhiteSpace(PhotoCaption))
+                    {
+                        <figcaption>@PhotoCaption</figcaption>
+                    }
+                </figure>
+            }
+        }
+    }
+</article>
+
+@code {
+    [Parameter] public string SubjectLabel { get; set; } = "";
+    [Parameter] public string InstructorName { get; set; } = "";
+    [Parameter] public string Affiliation { get; set; } = "";
+    [Parameter] public string Article { get; set; } = "";
+    [Parameter] public string PhotoBase64 { get; set; } = "";
+    [Parameter] public string PhotoCaption { get; set; } = "";
+    private string[] paragraphs = Array.Empty<string>();
+
+    protected override void OnParametersSet()
+    {
+        paragraphs = Regex.Split((Article ?? "").Replace("\r\n", "\n").Replace("\r", "\n"), @"\n[ \t]*\n")
+            .Select(x => x.Trim()).Where(x => x.Length > 0).ToArray();
+    }
+}

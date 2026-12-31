@@ -1,674 +1,1558 @@
-﻿@page "/student/classoffering/{Id:int}/grades"
+@page "/student/classoffering/{Id:int}/grades"
 @rendermode InteractiveServer
 
 @using System.Security.Claims
+@using System.Text.Json
 @using GradeProgressMonitoring.Data
 @using GradeProgressMonitoring.Models
 @using GradeProgressMonitoring.Services
 @using Microsoft.EntityFrameworkCore
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.AspNetCore.Authorization
-@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.Extensions.DependencyInjection
 
 @attribute [Authorize(Roles = "Student")]
-
-@inject ApplicationDbContext Db
+@inject IServiceScopeFactory ScopeFactory
 @inject AuthenticationStateProvider AuthStateProvider
 @inject NavigationManager Nav
 
-<h3>My Grades</h3>
+<style>
+    .sg-view { color: #172435; }
+    .sg-view .sg-heading { font-weight: 650; letter-spacing: -.025em; }
+    .sg-view .sg-subject { color: #3e5168; font-size: 1rem; }
+    .sg-view .sg-muted { color: #657487; }
+    .sg-view .sg-card {
+        border: 1px solid #dce3ec;
+        border-radius: 12px;
+        background: #fff;
+        overflow: hidden;
+    }
+    .sg-view .sg-card-head {
+        background: #f7f9fc;
+        border-bottom: 1px solid #e2e8f0;
+        padding: .85rem 1rem;
+    }
+    .sg-view .sg-card-title { margin: 0; font-size: 1rem; font-weight: 650; }
+    .sg-view .sg-stat {
+        border: 1px solid #e1e8f0;
+        background: #f7f9fd;
+        border-radius: 9px;
+        padding: .8rem;
+        min-width: 0;
+    }
+    .sg-view .sg-stat-value { font-size: 1.65rem; font-weight: 700; line-height: 1.15; color: #174774; }
+    .sg-view .sg-table { font-size: .91rem; margin-bottom: 0; }
+    .sg-view .sg-table th { color: #506175; font-weight: 600; font-size: .78rem; white-space: nowrap; }
+    .sg-view .sg-table th, .sg-view .sg-table td { padding: .72rem .85rem; vertical-align: middle; border-color: #e6ebf1; }
+    .sg-view .sg-table tbody tr:last-child td { border-bottom-width: 0; }
+    .sg-view .sg-table tfoot { background: #f4f7fb; }
+    .sg-view .sg-score { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .sg-view .sg-breakdown td, .sg-view .sg-breakdown th { padding: .55rem .35rem; }
+    .sg-view .sg-breakdown { font-size: .82rem; }
+    .sg-view .sg-breakdown th { font-size: .72rem; }
+    .sg-view .sg-status { font-size: .76rem; font-weight: 600; border-radius: 6px; padding: .32rem .5rem; white-space: normal; display: inline-block; }
+    .sg-view .sg-status-attendance-danger { background: #f8d7da; color: #842029; }
+    .sg-view .sg-status-attendance-warning { background: #fff3cd; color: #664d03; }
+    .sg-view .sg-status-graded { background: #e0f2e7; color: #16633c; }
+    .sg-view .sg-status-pending { background: #edf1f6; color: #4c5d70; }
+    .sg-view .sg-status-warning { background: #fff0ce; color: #72510e; }
+    .sg-view .sg-activity-title { font-weight: 600; overflow-wrap: anywhere; }
+    .sg-view .sg-rubric-scores {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) max-content;
+        column-gap: .8rem;
+        row-gap: .12rem;
+        width: fit-content;
+        max-width: 100%;
+        box-sizing: border-box;
+        padding-left: .85rem;
+        margin: .2rem 0 .25rem;
+    }
+    .sg-view .sg-rubric-scores dt {
+        font-weight: 400;
+        overflow-wrap: anywhere;
+        min-width: 0;
+    }
+    .sg-view .sg-rubric-scores dd {
+        margin: 0;
+        text-align: right;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+    }
+    .sg-view .sg-assessment-table { min-width: 430px; }
+    .sg-view .sg-dashboard .sg-stat {
+        background: #fff;
+        border-color: #dce3ec;
+        padding: 1rem;
+    }
+    .sg-view .sg-dashboard .sg-stat-value { font-size: 1.8rem; }
+    .sg-view .sg-dashboard .sg-stat-value.sg-kpi-good { color: #16633c; }
+    .sg-view .sg-dashboard .sg-stat-value.sg-kpi-warning { color: #72510e; }
+    .sg-view .sg-dashboard .sg-stat-value.sg-kpi-danger { color: #842029; }
+    .sg-view .sg-dashboard .sg-stat-value.sg-kpi-empty { color: #657487; }
+    .sg-view .sg-dashboard .sg-kpi-label { font-size: .84rem; color: #506175; font-weight: 600; }
+    .sg-view .sg-attendance-meter {
+        display: block;
+        width: 100%;
+        height: .48rem;
+        margin: .5rem 0;
+        accent-color: #21875a;
+    }
+    .sg-view .sg-dashboard-insight {
+        border-left: 3px solid #d49b20;
+        background: #fffbef;
+        border-radius: 6px;
+        padding: .65rem .85rem;
+    }
+    .sg-view .sg-deadline-list > li + li { border-top: 1px solid #e6ebf1; }
+    .sg-view .sg-deadline-list > li { padding: .85rem 1rem; }
+    .sg-view .sg-deadline-overdue { color: #842029; }
+    .sg-view .sg-deadline-today { color: #72510e; }
+    .sg-view .sg-deadline-extension {
+        background: #e6f1fc;
+        color: #174774;
+    }
+    .sg-view .sg-whatif { border-color: #9fc0dd; }
+    .sg-view .sg-whatif .sg-card-head { background: #edf5fc; }
+    .sg-view .sg-whatif input { max-width: 8rem; font-variant-numeric: tabular-nums; }
+    .sg-view .sg-whatif-table { min-width: 630px; }
+    .sg-view .sg-whatif-cell { min-width: 132px; background: #f3f8fd; }
+    .sg-view .sg-whatif-cell input { width: 7rem; font-variant-numeric: tabular-nums; }
+    .sg-view .sg-whatif-value { color: #175b92; }
+    .sg-view .sg-whatif-header { background: #edf5fc; color: #175b92 !important; }
+    .sg-view .sg-revision { background: #e5f3ea; color: #235c3b; font-size: .77rem; font-weight: 600; border-radius: 6px; padding: .35rem .55rem; }
+    @@media (min-width: 1200px) {
+        .sg-view .sg-summary-sticky {
+            position: sticky;
+            top: 1rem;
+            z-index: 1;
+            max-height: calc(100vh - 2rem);
+            overflow-y: auto;
+        }
+    }
+    @@media (max-width: 575.98px) {
+        .sg-view .sg-card-head { padding: .75rem; }
+        .sg-view .sg-stat-value { font-size: 1.35rem; }
+        .sg-view .sg-dashboard .sg-stat { padding: .7rem; }
+        .sg-view .sg-dashboard .sg-stat-value { font-size: 1.3rem; }
+        .sg-view .sg-table td, .sg-view .sg-table th { padding: .6rem .55rem; }
+        .sg-view .sg-breakdown th, .sg-view .sg-breakdown td { padding: .5rem .25rem; }
+    }
+</style>
 
-@if (loading)
-{
-    <p>Loading...</p>
-}
-else if (offering is null)
-{
-    <p class="text-danger">Class offering not found.</p>
-}
-else if (!isEnrolled)
-{
-    <p class="text-danger">You are not enrolled in this class offering.</p>
-}
-else
-{
-    <div style="margin-bottom:12px;">
-        <p style="margin:0;"><b>@offering.SubjectCode</b> — @offering.SubjectTitle</p>
-        <p style="margin:0;">
-            @displaySection • @offering.Term / @offering.SchoolYear • <b>@offering.ClassType</b>
-        </p>
-    </div>
+<div class="sg-view">
+    <h2 class="sg-heading mb-2">My Grades</h2>
 
-    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
-        <button class="btn btn-outline-secondary" type="button" @onclick="Back">Back</button>
+    @if (loading)
+    {
+        <p class="text-muted" role="status">Loading grades...</p>
+    }
+    else if (pageData is null)
+    {
+        <div class="alert alert-warning">@loadMessage</div>
+        <button type="button" class="btn btn-outline-secondary" @onclick="Back">Back</button>
+    }
+    else
+    {
+        // Shared read-only display metrics; never use hypothetical What-If
+        // inputs for the student's actual dashboard.
+        var deadlineAsOf = DateTimeOffset.UtcNow;
+        var deadlineRows = GetPendingDeadlines(pageData.Rows, deadlineAsOf);
+        var overdueCount = deadlineRows.Count(d => d.DaysLate > 0);
+        var todayCount = deadlineRows.Count(d => d.DaysLate == 0 && d.CalendarDaysUntil == 0);
+        var upcomingCount = deadlineRows.Count - overdueCount - todayCount;
+        var dashboardAttendance = pageData.AttendanceSummary;
+        int dashboardAttendedCount = (dashboardAttendance?.Present ?? 0) + (dashboardAttendance?.Late ?? 0);
+        int dashboardRecordedCount = dashboardAttendedCount + (dashboardAttendance?.Absent ?? 0) +
+            (dashboardAttendance?.Excused ?? 0);
+        decimal? dashboardAttendanceRate = dashboardRecordedCount > 0
+            ? dashboardAttendedCount * 100m / dashboardRecordedCount : null;
+        int dashboardPendingAssessments = pageData.Rows.Count(r =>
+            !r.NeedsReview && !r.Excluded && (!r.IsWeekly || r.IsConducted) &&
+            (r.HasConfirmedMaximum || r.Deadline.HasValue) &&
+            r.ScoreRecord is null && !r.ActualScore.HasValue);
+        var dashboardGradeTone = result?.OverallPercent is null ? "sg-kpi-empty" :
+            result.IsPassing == true ? "sg-kpi-good" :
+            result.IsPassing == false ? "sg-kpi-danger" : "";
+        var dashboardAttendanceTone = dashboardAttendanceRate is null ? "sg-kpi-empty" :
+            dashboardAttendance?.DropReview == true ? "sg-kpi-danger" :
+            dashboardAttendance?.Warning == true ? "sg-kpi-warning" : "";
+        var dashboardHasReview = pageData.HasReviewEvidence || !string.IsNullOrWhiteSpace(computationMessage);
+        var dashboardStatus = result?.OverallPercent is null
+            ? (dashboardHasReview ? "Grade requires review" : "No grades yet")
+            : result.IsPassing == true ? "Currently passing"
+            : result.IsPassing == false ? "Currently below passing" : "Provisional";
+        decimal? dashboardRepresentedWeight = result?.Components
+            .Where(c => c.Percentage.HasValue).Sum(c => c.WeightPercent);
 
-        <label style="display:flex; gap:8px; align-items:center; margin:0;">
-            <input type="checkbox" @bind="whatIfEnabled" @bind:after="RecomputeTotals" />
-            Enable What-If
-        </label>
-
-        <button class="btn btn-sm btn-outline-danger"
-                type="button"
-                @onclick="ResetWhatIf"
-                @attributes="ResetWhatIfButtonAttributes">
-            Reset What-If
-        </button>
-    </div>
-
-    <div style="display:grid; grid-template-columns: 1fr 360px; gap:16px; align-items:start;">
-        <div>
-            <table class="table table-sm">
-                <thead>
-                    <tr>
-                        <th>Component</th>
-                        <th>Item</th>
-                        <th style="width:130px;">Score</th>
-                        <th style="width:130px;">Out of</th>
-                        <th style="width:180px;">Status</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var r in rows)
-                    {
-                        <tr>
-                            <td>@r.ComponentName</td>
-                            <td>@r.ItemLabel</td>
-                            <td>
-                                @if (!r.HasActualScore && whatIfEnabled)
-                                {
-                                    <InputNumber TValue="decimal?"
-                                                 class="form-control form-control-sm"
-                                                 @bind-Value="r.WhatIfScore"
-                                                 @bind-Value:after="RecomputeTotals"
-                                                 @attributes="GetWhatIfInputAttributes(r)" />
-                                    <small class="text-muted">What-If</small>
-                                }
-                                else
-                                {
-                                    <span>@(r.ActualScore?.ToString() ?? "—")</span>
-                                }
-                            </td>
-                            <td>@r.MaxScore</td>
-                            <td>
-                                @if (r.HasActualScore)
-                                {
-                                    <span class="text-success">Graded</span>
-                                }
-                                else
-                                {
-                                    <span class="text-muted">Not graded yet</span>
-                                }
-                            </td>
-                        </tr>
-                    }
-                </tbody>
-            </table>
-
-            @if (rows.Count == 0)
+        <div class="sg-subject mb-1">
+            <strong>@pageData.Offering.SubjectCode</strong> — @pageData.Offering.SubjectTitle
+        </div>
+        <div class="small sg-muted mb-3">
+            @pageData.Section • @pageData.Offering.Term / @pageData.Offering.SchoolYear • @pageData.Offering.ClassType
+        </div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-4">
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="Back">Back to My Subjects</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="RefreshAsync">Refresh</button>
+            @if (whatIfComponents.Count > 0)
             {
-                <p class="text-muted">No items found.</p>
+                <label class="form-check d-flex align-items-center gap-2 mb-0 ms-1">
+                    <input type="checkbox" class="form-check-input mt-0"
+                           @bind="whatIfEnabled" @bind:after="RecomputeSimulation" />
+                    <span class="form-check-label">Enable What-If</span>
+                </label>
             }
+            <span class="sg-revision ms-xl-auto">Active grading revision @pageData.RevisionNumber</span>
         </div>
 
-        <div class="card">
-            <div class="card-body">
-                <h5 style="margin-top:0;">Summary</h5>
+        @if (!string.IsNullOrWhiteSpace(computationMessage))
+        {
+            <div class="alert alert-warning" role="alert">@computationMessage</div>
+        }
 
-                <div style="display:flex; justify-content:space-between;">
-                    <span>Total earned (graded/what-if items)</span>
-                    <b>@earned.ToString("0.##")</b>
+        <section class="sg-dashboard mb-4" aria-label="Personal academic performance dashboard">
+            <h3 class="sg-card-title mb-2">My Academic Progress</h3>
+            <div class="row g-2">
+                <div class="col-6 col-lg-3">
+                    <div class="sg-stat h-100">
+                        <div class="sg-kpi-label mb-2">Current standing</div>
+                        <div class="sg-stat-value sg-score @dashboardGradeTone">@Percent(result?.OverallPercent)</div>
+                        <div class="mt-2">
+                            <span class="sg-status @(result?.OverallPercent is null ? (dashboardHasReview ? "sg-status-warning" : "sg-status-pending") : result.IsPassing == true ? "sg-status-graded" : result.IsPassing == false ? "sg-status-attendance-danger" : "sg-status-pending")">
+                                @dashboardStatus
+                            </span>
+                        </div>
+                        @if (result?.OverallPercent.HasValue == true && dashboardRepresentedWeight.HasValue)
+                        {
+                            <div class="small sg-muted mt-1">@Percent(dashboardRepresentedWeight) of approved component weight has recorded scores</div>
+                        }
+                    </div>
                 </div>
-
-                <div style="display:flex; justify-content:space-between;">
-                    <span>Total possible (graded/what-if items)</span>
-                    <b>@possible.ToString("0.##")</b>
+                <div class="col-6 col-lg-3">
+                    <div class="sg-stat h-100">
+                        <div class="sg-kpi-label mb-2">Grade equivalent</div>
+                        <div class="sg-stat-value sg-score @dashboardGradeTone">@(result?.GradeEquivalent ?? "—")</div>
+                        <div class="small sg-muted mt-2">@(result?.GradeEquivalent is null ? "Not available yet" : "Provisional grade · approved scale")</div>
+                    </div>
                 </div>
-
-                <hr />
-
-                <div style="display:flex; justify-content:space-between;">
-                    <span>Weighted standing</span>
-                    <b>@totalPercent.ToString("0.##")%</b>
+                <div class="col-6 col-lg-3">
+                    <div class="sg-stat h-100">
+                        <div class="sg-kpi-label mb-2">Attendance rate</div>
+                        <div class="sg-stat-value sg-score @dashboardAttendanceTone">@Percent(dashboardAttendanceRate)</div>
+                        @if (dashboardAttendanceRate.HasValue)
+                        {
+                            <progress class="sg-attendance-meter" max="100" value="@InputNumber(dashboardAttendanceRate)"
+                                      aria-label="Attendance rate from recorded conducted meetings"></progress>
+                            <div class="small sg-muted">@dashboardAttendedCount of @dashboardRecordedCount recorded meetings attended</div>
+                            @if (dashboardAttendance is { Unrecorded: > 0 })
+                            {
+                                <div class="small sg-muted">@dashboardAttendance.Unrecorded unrecorded (excluded)</div>
+                            }
+                        }
+                        else
+                        {
+                            <div class="small sg-muted mt-2">@(dashboardAttendance is null ? "No assigned attendance policy" : "No attendance records yet")</div>
+                        }
+                        @if (dashboardAttendance is not null && (dashboardAttendance.DropReview || dashboardAttendance.Warning))
+                        {
+                            <span class="sg-status mt-2 @(dashboardAttendance.DropReview ? "sg-status-attendance-danger" : "sg-status-attendance-warning")">@dashboardAttendance.Alert</span>
+                        }
+                    </div>
                 </div>
-
-                <div style="display:flex; justify-content:space-between;">
-                    <span>Grade equivalent</span>
-                    <b>@gradeEquivalent</b>
+                <div class="col-6 col-lg-3">
+                    <div class="sg-stat h-100">
+                        <div class="sg-kpi-label mb-2">Ungraded assessments</div>
+                        <div class="sg-stat-value sg-score @(overdueCount > 0 ? "sg-kpi-danger" : dashboardPendingAssessments > 0 ? "sg-kpi-warning" : "")">@dashboardPendingAssessments</div>
+                        <div class="small sg-muted mt-2">@deadlineRows.Count with pending recorded deadlines</div>
+                        @if (overdueCount > 0)
+                        {
+                            <span class="sg-status sg-status-attendance-danger mt-1">@overdueCount past deadline</span>
+                        }
+                        @if (todayCount > 0)
+                        {
+                            <span class="sg-status sg-status-warning mt-1">@todayCount due today</span>
+                        }
+                    </div>
                 </div>
+            </div>
+            @if (overdueCount > 0 || todayCount > 0 || result?.IsPassing == false ||
+                 dashboardAttendance?.Warning == true || dashboardAttendance?.DropReview == true)
+            {
+                <div class="sg-dashboard-insight small mt-2">
+                    <strong>Items for your attention</strong>
+                    <ul class="mb-0 mt-1 ps-3">
+                        @if (overdueCount > 0)
+                        {
+                            <li>Check the past-due requirements below. Your submission may still be awaiting teacher encoding.</li>
+                        }
+                        @if (todayCount > 0)
+                        {
+                            <li>Check the requirements due today and their exact submission times.</li>
+                        }
+                        @if (result?.IsPassing == false)
+                        {
+                            <li>Your recorded standing is currently below the approved passing grade. Review the component breakdown and consult your teacher.</li>
+                        }
+                        @if (dashboardAttendance?.Warning == true || dashboardAttendance?.DropReview == true)
+                        {
+                            <li>Your attendance has triggered an alert under the assigned attendance policy. Consult your teacher.</li>
+                        }
+                    </ul>
+                </div>
+            }
+            <div class="small sg-muted mt-2">
+                Actual grades only; ungraded assessments are not zeros.
+                Attendance rate counts present and late arrivals as attended, based on recorded conducted meetings
+                (excused absences are not attended; cancelled and unrecorded meetings are excluded).
+                This rate is not the official attendance grade or drop-review threshold.
+            </div>
+        </section>
 
-                <p class="text-muted" style="margin:10px 0 0 0; font-size:0.85rem;">
-                    Grades reflect <b>current standing</b>. Ungraded components are treated as <b>0</b> until completed
-                    (e.g., if Major Exam is not yet taken, your standing can appear failing).
-                </p>
+        <div class="row g-3">
+            @* The approved grade structure is always available, even before
+               the first grade. Mobile readers see the summary first. *@
+            <div class="col-xl-4 order-1 order-xl-2">
+                <aside class="sg-summary-sticky" aria-label="Grade summary">
+                    <section class="sg-card">
+                        <div class="sg-card-head">
+                            <h3 class="sg-card-title">Summary</h3>
+                        </div>
+                        <div class="p-3">
+                            <div class="row g-2">
+                                <div class="col-6">
+                                    <div class="sg-stat h-100">
+                                        <div class="small sg-muted mb-1">Current standing</div>
+                                        <div class="sg-stat-value sg-score">@Percent(result?.OverallPercent)</div>
+                                    </div>
+                                </div>
+                                <div class="col-6">
+                                    <div class="sg-stat h-100">
+                                        <div class="small sg-muted mb-1">Grade equivalent</div>
+                                        <div class="sg-stat-value sg-score">@(result?.GradeEquivalent ?? "—")</div>
+                                    </div>
+                                </div>
+                            </div>
+                            @if (result?.OverallPercent is null)
+                            {
+                                <p class="small sg-muted mt-3 mb-2">@(pageData.HasReviewEvidence || !string.IsNullOrWhiteSpace(computationMessage) ? "Grade calculation requires review." : "No grades available yet.")</p>
+                            }
+                            else
+                            {
+                                <div class="mt-3">
+                                    <span class="sg-status @(result.IsPassing == true ? "sg-status-graded" : "sg-status-warning")">
+                                        @(result.IsPassing == true ? "Currently passing" : result.IsPassing == false ? "Currently below passing" : "Provisional")
+                                    </span>
+                                </div>
+                            }
+                            <p class="small sg-muted mt-2 mb-0">
+                                Standing uses recorded scores and approved rules. Ungraded assessments are not zeros.
+                                This is not an official final grade.
+                            </p>
+                        </div>
+                        <div class="sg-card-head">
+                            <h3 class="sg-card-title">Approved Component Breakdown</h3>
+                        </div>
+                        <div class="px-2 px-sm-3 py-1">
+                            <div class="table-responsive">
+                                <table class="table sg-table sg-breakdown">
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Component</th>
+                                            <th scope="col" class="text-end">Weight</th>
+                                            <th scope="col" class="text-end">Current %</th>
+                                            <th scope="col" class="text-end" title="Weighted percentage-point contribution">Contribution</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var rule in pageData.Configuration.Components.Where(c => c.IsEnabled))
+                                        {
+                                            var summary = result?.Components.FirstOrDefault(c => c.ComponentType == rule.ComponentType);
+                                            <tr @key="rule.ComponentType">
+                                                <td>@ComponentName(rule.ComponentType)</td>
+                                                <td class="text-end sg-score">@Percent(rule.WeightPercent)</td>
+                                                <td class="text-end sg-score">@Percent(summary?.Percentage)</td>
+                                                <td class="text-end sg-score">@Number(summary?.WeightedContribution)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                    <tfoot>
+                                        <tr>
+                                            <th scope="row">Total weight</th>
+                                            <td class="text-end fw-semibold sg-score">@Percent(pageData.Configuration.Components.Where(c => c.IsEnabled).Sum(c => c.WeightPercent))</td>
+                                            <td></td><td></td>
+                                        </tr>
+                                    </tfoot>
+                                </table>
+                            </div>
+                        </div>
+                    </section>
+                    @if (whatIfEnabled)
+                    {
+                        <section class="sg-card sg-whatif mt-3 d-none d-xl-block" aria-label="What-If summary">
+                            <div class="sg-card-head"><h3 class="sg-card-title">What-If summary</h3></div>
+                            <div class="p-3" aria-live="polite">
+                                <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+                                    <div class="small sg-muted">Simulated current standing</div>
+                                    <strong class="sg-score sg-whatif-value">@ExactPercent(simulatedStanding?.OverallPercent)</strong>
+                                </div>
+                                <div class="d-flex align-items-center justify-content-between gap-2">
+                                    <div class="small sg-muted">Projected final grade</div>
+                                    <strong class="sg-score sg-whatif-value">@ExactPercent(simulationResult?.OverallPercent)</strong>
+                                </div>
+                                <div class="small sg-muted mt-2">Hypothetical only</div>
+                            </div>
+                        </section>
+                    }
+                </aside>
+            </div>
+
+            <div class="col-xl-8 order-2 order-xl-1">
+                <section class="sg-card mb-4" aria-label="Upcoming deadlines and pending requirements">
+                    <div class="sg-card-head d-flex flex-wrap align-items-center justify-content-between gap-2">
+                        <h3 class="sg-card-title">Upcoming Deadlines &amp; Pending Requirements</h3>
+                        <span class="small sg-muted">Philippine time</span>
+                    </div>
+                    <div class="p-3">
+                        <div class="row g-2">
+                            <div class="col-4">
+                                <div class="sg-stat h-100">
+                                    <div class="small sg-muted mb-1">Upcoming</div>
+                                    <div class="sg-stat-value sg-score">@upcomingCount</div>
+                                </div>
+                            </div>
+                            <div class="col-4">
+                                <div class="sg-stat h-100">
+                                    <div class="small sg-muted mb-1">Due today</div>
+                                    <div class="sg-stat-value sg-score @(todayCount > 0 ? "sg-deadline-today" : "")">@todayCount</div>
+                                </div>
+                            </div>
+                            <div class="col-4">
+                                <div class="sg-stat h-100">
+                                    <div class="small sg-muted mb-1">Past deadline</div>
+                                    <div class="sg-stat-value sg-score @(overdueCount > 0 ? "sg-deadline-overdue" : "")">@overdueCount</div>
+                                </div>
+                            </div>
+                        </div>
+                        <p class="small sg-muted mt-3 mb-0">
+                            Submission status is based on your teacher's saved score records.
+                            If you have already submitted a requirement, it may still be awaiting encoding.
+                        </p>
+                    </div>
+                    @if (deadlineRows.Count == 0)
+                    {
+                        <div class="px-3 pb-3 sg-muted">No outstanding recorded deadlines for this class.</div>
+                    }
+                    else
+                    {
+                        <ul class="list-unstyled sg-deadline-list mb-0 border-top">
+                            @foreach (var deadlineRow in deadlineRows)
+                            {
+                                var r = deadlineRow.Row;
+                                <li @key="r.Item.ComponentItemId">
+                                    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+                                        <div class="flex-grow-1">
+                                            <div class="small sg-muted">
+                                                @ComponentName(r.Rule.ComponentType)
+                                                @if (r.IsWeekly)
+                                                {
+                                                    <span> · @r.Item.Label</span>
+                                                }
+                                            </div>
+                                            <div class="sg-activity-title">
+                                                @(r.IsWeekly ? r.Item.ActivityTitle : r.Item.Label)
+                                            </div>
+                                            <div class="small">Due: <strong>@PhilippineTime(deadlineRow.Deadline)</strong></div>
+                                            @if (r.OriginalDeadline is DateTimeOffset originalDeadline && originalDeadline < deadlineRow.Deadline)
+                                            {
+                                                <div class="small mt-1">
+                                                    <span class="sg-status sg-deadline-extension">Deadline extended</span>
+                                                    <span class="sg-muted ms-1">Original: @PhilippineTime(originalDeadline)</span>
+                                                </div>
+                                            }
+                                            <div class="small sg-muted mt-1">Submission not yet recorded</div>
+                                            @if (deadlineRow.DaysLate > 0)
+                                            {
+                                                if (deadlineRow.ForfeitureRisk)
+                                                {
+                                                    <div class="small sg-deadline-overdue fw-semibold mt-1">
+                                                        If submitted now: zero under the approved late policy.
+                                                    </div>
+                                                }
+                                                else
+                                                {
+                                                    <div class="small sg-deadline-overdue mt-1">
+                                                        If submitted now: @Percent(deadlineRow.DeductionPercent) of maximum points deducted.
+                                                        @if (r.HasConfirmedMaximum)
+                                                        {
+                                                            var deductionPoints = decimal.Round(r.Item.MaxScore * deadlineRow.DeductionPercent / 100m,
+                                                                2, MidpointRounding.AwayFromZero);
+                                                            <span>(@Number(deductionPoints) points)</span>
+                                                        }
+                                                    </div>
+                                                }
+                                            }
+                                        </div>
+                                        <span class="sg-status @(deadlineRow.DaysLate > 0 ? "sg-status-attendance-danger" : deadlineRow.CalendarDaysUntil == 0 ? "sg-status-warning" : "sg-status-pending")">
+                                            @(deadlineRow.DaysLate > 0
+                                                ? $"Past due · day {deadlineRow.DaysLate}"
+                                                : deadlineRow.CalendarDaysUntil == 0
+                                                    ? "Due today"
+                                                    : deadlineRow.CalendarDaysUntil == 1
+                                                        ? "Due tomorrow"
+                                                        : $"Due in {deadlineRow.CalendarDaysUntil} days")
+                                        </span>
+                                    </div>
+                                </li>
+                            }
+                        </ul>
+                    }
+                    <div class="px-3 py-2 small sg-muted border-top">
+                        @if (pageData.Rows.Any(r => r.NeedsReview && r.Deadline.HasValue))
+                        {
+                            <div>Requirements needing teacher review are not included in these counts.</div>
+                        }
+                        Deadlines use the latest recorded extension. Late warnings are estimates, not recorded penalties or grades.
+                        Refresh for the latest records and deadlines.
+                    </div>
+                </section>
 
                 @if (whatIfEnabled)
                 {
-                    <div style="margin-top:10px;">
-                        <span class="badge bg-info text-dark">What-If active</span>
-                        <p class="text-muted" style="margin:8px 0 0 0;">
-                            What-If scores are not saved. They only simulate your grade.
-                        </p>
-                    </div>
+                    <section class="sg-card sg-whatif mb-4" aria-label="What-If grade simulator">
+                        <div class="sg-card-head d-flex flex-wrap align-items-center justify-content-between gap-2">
+                            <h3 class="sg-card-title">What-If — Component Breakdown</h3>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ResetWhatIf">Reset What-If</button>
+                        </div>
+                        <div class="p-3">
+                            <p class="small sg-muted mb-2">
+                                Change individual assessment net scores in Recorded Assessments below, including scores already graded.
+                                Leave a score blank to use the recorded score (ungraded stays ungraded).
+                            </p>
+                            <p class="small sg-muted mb-2">
+                                The final projection uses the assessment-based average unless you enter an expected final component percentage.
+                                An explicit component override replaces that component's average; it is not added to it.
+                            </p>
+                            <div class="table-responsive">
+                                <table class="table sg-table">
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Component</th>
+                                            <th scope="col" class="text-end">Weight</th>
+                                            <th scope="col" class="text-end">Assessment-based %</th>
+                                            <th scope="col" style="min-width:125px">Expected final %<div class="fw-normal">Optional override</div></th>
+                                            <th scope="col" class="text-end">Contribution</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var scenario in whatIfComponents)
+                                        {
+                                            <tr @key="scenario.Rule.ComponentType">
+                                                <td>@ComponentName(scenario.Rule.ComponentType)</td>
+                                                <td class="text-end sg-score">@Percent(scenario.Rule.WeightPercent)</td>
+                                                <td class="text-end sg-score sg-whatif-value">@Percent(scenario.CalculatedPercent)</td>
+                                                <td>
+                                                    <input type="number"
+                                                           class="form-control form-control-sm @(!scenario.IsValid && scenario.ExpectedPercent.HasValue ? "is-invalid" : "")"
+                                                           min="0" max="100" step="0.01"
+                                                           placeholder="@InputNumber(scenario.CalculatedPercent)"
+                                                           disabled="@(result is null)"
+                                                           aria-label="@($"Override expected final percentage for {ComponentName(scenario.Rule.ComponentType)}")"
+                                                           @bind="scenario.ExpectedPercent" @bind:after="RecomputeSimulation" />
+                                                    @if (scenario.ExpectedPercent.HasValue && scenario.IsValid)
+                                                    {
+                                                        <div class="small sg-whatif-value mt-1">Override used</div>
+                                                    }
+                                                </td>
+                                                <td class="text-end sg-score">@Number(scenario.Contribution)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                    <tfoot>
+                                        <tr class="fw-semibold">
+                                            <td>Total</td>
+                                            <td class="text-end sg-score">@Percent(whatIfComponents.Sum(x => x.Rule.WeightPercent))</td>
+                                            <td></td><td></td>
+                                            <td class="text-end sg-score">@ExactPercent(simulationResult?.OverallPercent)</td>
+                                        </tr>
+                                    </tfoot>
+                                </table>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(simulationMessage))
+                            {
+                                <div class="alert alert-warning py-2 mt-3 mb-2" role="alert">@simulationMessage</div>
+                            }
+                            <div class="row g-2 mt-2" aria-live="polite">
+                                <div class="col-sm-6">
+                                    <div class="sg-stat h-100">
+                                        <div class="small sg-muted mb-1">What-If current standing</div>
+                                        <div class="sg-stat-value sg-score">@ExactPercent(simulatedStanding?.OverallPercent)</div>
+                                        <div class="small sg-muted mt-1">Equivalent: @(simulatedStanding?.GradeEquivalent ?? "—")</div>
+                                        <div class="small sg-muted mt-1">Assessment changes only</div>
+                                    </div>
+                                </div>
+                                <div class="col-sm-6">
+                                    <div class="sg-stat h-100">
+                                        <div class="small sg-muted mb-1">Projected final grade</div>
+                                        <div class="sg-stat-value sg-score">@ExactPercent(simulationResult?.OverallPercent)</div>
+                                        <div class="small sg-muted mt-1">Equivalent: @(simulationResult?.GradeEquivalent ?? "—")</div>
+                                        <div class="small sg-muted mt-1">Includes component overrides</div>
+                                    </div>
+                                </div>
+                            </div>
+                            @if (simulationResult is null && string.IsNullOrWhiteSpace(simulationMessage))
+                            {
+                                <p class="small sg-muted mt-2 mb-0">
+                                    Supply an expected final percentage for each component still without an assessment-based value to see a projected final grade.
+                                </p>
+                            }
+                            else if (simulationResult?.IsPassing is bool passing)
+                            {
+                                <div class="mt-2">
+                                    <span class="sg-status @(passing ? "sg-status-graded" : "sg-status-warning")">@(passing ? "Projected passing grade" : "Projected below passing")</span>
+                                </div>
+                            }
+                            <p class="small sg-muted mt-2 mb-0">
+                                Hypothetical only — nothing is saved. The current standing uses available scored components.
+                                The final projection assumes each assessment-based average or override is the component's final percentage.
+                                The approved grade scale uses the unrounded total; attendance requirements are not evaluated.
+                            </p>
+                        </div>
+                    </section>
                 }
 
-                <hr />
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                    <h3 class="sg-card-title">Recorded Assessments</h3>
+                    @if (pageData.Rows.Select(r => r.Rule.ComponentType).Distinct().Count() > 1)
+                    {
+                        <label class="d-flex align-items-center gap-2 small sg-muted">
+                            Component
+                            <select class="form-select form-select-sm" @bind="componentFilter" aria-label="Filter recorded assessments by component">
+                                <option value="">All recorded</option>
+                                @foreach (var type in pageData.Rows.Select(r => r.Rule.ComponentType).Distinct().OrderBy(t => t))
+                                {
+                                    <option value="@type.ToString()">@ComponentName(type)</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                </div>
+                @if (whatIfEnabled)
+                {
+                    <div class="small sg-muted mb-3">
+                        Enter hypothetical net points after any deduction, within the confirmed maximum.
+                        The actual score and actual rubric remain unchanged.
+                    </div>
+                }
+                @if (pageData.Rows.Count == 0)
+                {
+                    <div class="sg-card p-4 text-center sg-muted">
+                        No assessments have been recorded by your teacher yet.
+                    </div>
+                }
+                else
+                {
+                    @foreach (var group in pageData.Rows.GroupBy(r => r.Rule.ComponentType)
+                        .Where(g => string.IsNullOrEmpty(componentFilter) || g.Key.ToString() == componentFilter)
+                        .OrderBy(g => g.Key))
+                    {
+                        var rule = group.First().Rule;
+                        var summary = result?.Components.FirstOrDefault(c => c.ComponentType == group.Key);
+                        var hypothetical = simulatedStanding?.Components.FirstOrDefault(c => c.ComponentType == group.Key);
+                        <section class="sg-card mb-3" @key="group.Key">
+                            <div class="sg-card-head d-flex flex-wrap align-items-center justify-content-between gap-2">
+                                <div>
+                                    <h4 class="sg-card-title">@ComponentName(group.Key)</h4>
+                                    <div class="small sg-muted mt-1">@Percent(rule.WeightPercent) of final grade</div>
+                                </div>
+                                <div class="text-end">
+                                    <div class="small sg-muted">Current component %</div>
+                                    <strong class="sg-score">@Percent(summary?.Percentage)</strong>
+                                    @if (whatIfEnabled)
+                                    {
+                                        <div class="small sg-muted mt-1">What-If component %</div>
+                                        <strong class="sg-score sg-whatif-value">@Percent(hypothetical?.Percentage)</strong>
+                                    }
+                                </div>
+                            </div>
+                            <div class="table-responsive">
+                                <table class="table sg-table sg-assessment-table @(whatIfEnabled ? "sg-whatif-table" : "")">
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Assessment / activity</th>
+                                            <th scope="col" class="text-end">Net score</th>
+                                            <th scope="col" class="text-end">Out of</th>
+                                            <th scope="col" class="text-end">Computed %</th>
+                                            @if (whatIfEnabled)
+                                            {
+                                                <th scope="col" class="sg-whatif-header">What-If net score</th>
+                                            }
+                                            <th scope="col">Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var r in group.OrderBy(r => r.Item.OrderNo))
+                                        {
+                                            <tr @key="r.Item.ComponentItemId">
+                                                <td>
+                                                    @if (r.IsWeekly && r.IsConducted && !string.IsNullOrWhiteSpace(r.Item.ActivityTitle))
+                                                    {
+                                                        <div class="small sg-muted">@r.Item.Label</div>
+                                                        <div class="sg-activity-title">@r.Item.ActivityTitle</div>
+                                                    }
+                                                    else
+                                                    {
+                                                        <div class="sg-activity-title">@r.Item.Label</div>
+                                                    }
+                                                    @if (r.IsWeekly && !string.IsNullOrWhiteSpace(r.Item.ActivityRemarks))
+                                                    {
+                                                        <div class="small sg-muted text-break">@r.Item.ActivityRemarks</div>
+                                                    }
+                                                    @if (r.Deadline is DateTimeOffset deadline)
+                                                    {
+                                                        <div class="small sg-muted">Due: @PhilippineTime(deadline)</div>
+                                                    }
+                                                    @if (!r.Excluded && r.Rule.EntryMode == AssessmentEntryMode.Rubric)
+                                                    {
+                                                        <details class="small mt-1">
+                                                            <summary>Rubric criteria</summary>
+                                                            <dl class="sg-rubric-scores">
+                                                                @for (var criterionIndex = 0; criterionIndex < r.Rule.RubricCriteria.Count; criterionIndex++)
+                                                                {
+                                                                    var criterion = r.Rule.RubricCriteria[criterionIndex];
+                                                                    var criterionScore = r.RubricEvidence is not null && criterionIndex < r.RubricEvidence.Count
+                                                                        ? r.RubricEvidence[criterionIndex] : null;
+                                                                    <dt>@criterion.Name:</dt>
+                                                                    <dd>@Number(criterionScore) / @Number(criterion.MaximumPoints)</dd>
+                                                                }
+                                                            </dl>
+                                                        </details>
+                                                    }
+                                                </td>
+                                                <td class="text-end">
+                                                    <div class="sg-score">@Number(r.ActualScore)</div>
+                                                    @if (r.ScoreRecord is { } evidence && r.Rule.LateSubmission.IsEnabled)
+                                                    {
+                                                        <div class="small sg-muted">
+                                                            Earned: @Number(evidence.EarnedPoints)
+                                                            <div>Deduction: @Number(evidence.DeductionPoints)</div>
+                                                            <div>Days late: @evidence.DaysLate</div>
+                                                            @if (evidence.Forfeited)
+                                                            {
+                                                                <span class="sg-status sg-status-warning">Forfeited</span>
+                                                            }
+                                                        </div>
+                                                    }
+                                                </td>
+                                                <td class="text-end sg-score">@Number(r.HasConfirmedMaximum && !r.Excluded ? r.Item.MaxScore : (decimal?)null)</td>
+                                                <td class="text-end sg-score fw-semibold">@Percent(r.ItemPercentage)</td>
+                                                @if (whatIfEnabled)
+                                                {
+                                                    <td class="sg-whatif-cell">
+                                                        @if (r.CanSimulate)
+                                                        {
+                                                            <input type="number"
+                                                                   class="form-control form-control-sm @(!r.IsWhatIfValid ? "is-invalid" : "")"
+                                                                   min="0" max="@InputNumber(r.Item.MaxScore)" step="0.01"
+                                                                   placeholder="@InputNumber(r.ActualScore)"
+                                                                   disabled="@(result is null)"
+                                                                   aria-label="@($"Hypothetical net score for {ComponentName(r.Rule.ComponentType)} {r.Item.Label}")"
+                                                                   @bind="r.WhatIfNetScore" @bind:after="RecomputeSimulation" />
+                                                            @if (r.WhatIfNetScore.HasValue)
+                                                            {
+                                                                <div class="small sg-whatif-value mt-1">What-If: @Percent(r.WhatIfItemPercentage)</div>
+                                                                <button type="button" class="btn btn-sm btn-link p-0"
+                                                                        @onclick="() => ClearItemWhatIf(r)">Clear</button>
+                                                            }
+                                                            else
+                                                            {
+                                                                <div class="small sg-muted mt-1">@(r.ActualScore.HasValue ? "Uses actual" : "Optional")</div>
+                                                            }
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="small sg-muted">Not available</span>
+                                                        }
+                                                    </td>
+                                                }
+                                                <td>
+                                                    @if (r.NeedsReview)
+                                                    {
+                                                        <span class="sg-status sg-status-warning">Needs review</span>
+                                                    }
+                                                    else if (r.Excluded)
+                                                    {
+                                                        <span class="sg-status sg-status-pending">@WeeklyActivityRules.DisplayName(r.Item.WeeklyStatus)</span>
+                                                        <div class="small sg-muted mt-1">Not graded</div>
+                                                    }
+                                                    else if (!r.HasConfirmedMaximum)
+                                                    {
+                                                        <span class="sg-status sg-status-pending">Awaiting maximum</span>
+                                                    }
+                                                    else if (r.ActualScore.HasValue)
+                                                    {
+                                                        <span class="sg-status sg-status-graded">Graded</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="sg-status sg-status-pending">Awaiting grade</span>
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+                    }
+                }
 
-                <h6>Component Breakdown (Weighted)</h6>
-                <table class="table table-sm" style="margin-bottom:0;">
-                    <thead>
-                        <tr>
-                            <th>Component</th>
-                            <th style="width:80px;">Weight</th>
-                            <th style="width:110px;">Current %</th>
-                            <th style="width:110px;">Contribution</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var c in componentSummaries.OrderBy(x => x.OrderNo))
+                @if (pageData.RecitationEnabled || pageData.Participation.Count > 0)
+                {
+                    var participation = pageData.ParticipationSummary;
+                    var recitationStanding = result?.Components.FirstOrDefault(c => c.ComponentType == ComponentType.Recitation)?.Percentage;
+                    <section class="sg-card mt-3" aria-label="My participation record">
+                        <div class="sg-card-head d-flex flex-wrap justify-content-between align-items-center gap-2">
+                            <div>
+                                <h3 class="sg-card-title">My Participation Record</h3>
+                                <div class="small sg-muted">Recitation · Personal records</div>
+                            </div>
+                            @if (pageData.RecitationEnabled)
+                            {
+                                <div class="text-end">
+                                    <div class="small sg-muted">Actual recitation standing</div>
+                                    <strong class="sg-score">@Percent(recitationStanding)</strong>
+                                </div>
+                            }
+                        </div>
+                        <div class="p-3">
+                            <div class="row g-2">
+                                <div class="col-6 col-sm-3"><div class="sg-stat h-100"><div class="small sg-muted">Offered</div><div class="sg-stat-value">@participation.Offered</div></div></div>
+                                <div class="col-6 col-sm-3"><div class="sg-stat h-100"><div class="small sg-muted">Completed</div><div class="sg-stat-value">@participation.Completed</div></div></div>
+                                <div class="col-6 col-sm-3"><div class="sg-stat h-100"><div class="small sg-muted">Pending / make-up</div><div class="sg-stat-value">@participation.Pending</div></div></div>
+                                <div class="col-6 col-sm-3"><div class="sg-stat h-100"><div class="small sg-muted">Declined</div><div class="sg-stat-value">@participation.Declined</div></div></div>
+                            </div>
+                            @if (participation.Offered > 0)
+                            {
+                                var completion = participation.Completed * 100m / participation.Offered;
+                                <div class="d-flex justify-content-between align-items-center small mt-3 gap-2">
+                                    <strong>Opportunity completion</strong>
+                                    <span class="sg-score">@participation.Completed of @participation.Offered (@Percent(completion))</span>
+                                </div>
+                                <progress class="sg-attendance-meter" max="100" value="@InputNumber(completion)" aria-label="Participation opportunity completion"></progress>
+                            }
+                            <div class="small sg-muted mt-2">
+                                @if (pageData.ConductedMeetingsWithoutOpportunity > 0)
+                                {
+                                    <div>@pageData.ConductedMeetingsWithoutOpportunity conducted meeting(s) have no participation opportunity recorded for you.</div>
+                                }
+                                Participation counts are not grades. Not being offered an opportunity is not a zero. Your teacher encodes the actual recitation score separately.
+                            </div>
+                        </div>
+                        @if (pageData.Participation.Count > 0)
                         {
-                            <tr>
-                                <td>@c.Name</td>
-                                <td>@c.WeightPercent.ToString("0.##")%</td>
-                                <td>
-                                    @if (c.CurrentPercent is null)
-                                    {
-                                        <span class="text-muted">—</span>
-                                    }
-                                    else
-                                    {
-                                        <span>@c.CurrentPercent.Value.ToString("0.##")%</span>
-                                    }
-                                </td>
-                                <td>
-                                    <span>@c.Contribution.ToString("0.##")</span>
-                                </td>
-                            </tr>
+                            <div class="table-responsive">
+                                <table class="table sg-table">
+                                    <thead><tr><th scope="col">Conducted meeting (PH)</th><th scope="col">Participation / topic</th><th scope="col">Status</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var opportunity in pageData.Participation)
+                                        {
+                                            <tr @key="opportunity.Key">
+                                                <td>@opportunity.Meeting</td>
+                                                <td>
+                                                    <div>@ParticipationMonitoringRules.MethodLabel(opportunity.Method)</div>
+                                                    <div class="sg-activity-title">@opportunity.Topic</div>
+                                                    @if (!string.IsNullOrWhiteSpace(opportunity.Feedback))
+                                                    {
+                                                        <div class="small sg-muted text-break">Feedback: @opportunity.Feedback</div>
+                                                    }
+                                                </td>
+                                                <td>
+                                                    <span class="sg-status @(opportunity.Outcome == ParticipationOutcome.Completed ? "sg-status-graded" : opportunity.Outcome == ParticipationOutcome.Offered || opportunity.Outcome == ParticipationOutcome.MakeUpPending ? "sg-status-warning" : "sg-status-pending")">
+                                                        @ParticipationMonitoringRules.OutcomeLabel(opportunity.Outcome)
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
                         }
-                    </tbody>
-                </table>
+                        else
+                        {
+                            <div class="px-3 pb-3 small sg-muted">No participation opportunities recorded yet.</div>
+                        }
+                    </section>
+                }
 
+                <section class="sg-card mt-3">
+                    <div class="sg-card-head"><h3 class="sg-card-title">Attendance Monitoring</h3></div>
+                    @if (pageData.AttendancePolicy is AttendancePolicy policy &&
+                         pageData.AttendanceSummary is AttendanceMonitoringRules.Summary attendanceSummary)
+                    {
+                        <div class="p-3">
+                            <div class="d-flex flex-wrap justify-content-between gap-2 align-items-center mb-2">
+                                <strong>@policy.Name · Version @policy.Version</strong>
+                                <span class="sg-status @(attendanceSummary.DropReview ? "sg-status-attendance-danger" : attendanceSummary.Warning ? "sg-status-attendance-warning" : attendanceSummary.Present + attendanceSummary.Late + attendanceSummary.Absent + attendanceSummary.Excused == 0 ? "bg-light text-secondary" : "sg-status-graded")">@attendanceSummary.Alert</span>
+                            </div>
+                            <div class="row g-2 mb-2">
+                                <div class="col-6 col-sm-4 col-lg">
+                                    <div class="sg-stat"><div class="small sg-muted">Present</div><div class="sg-stat-value">@attendanceSummary.Present</div></div>
+                                </div>
+                                <div class="col-6 col-sm-4 col-lg">
+                                    <div class="sg-stat"><div class="small sg-muted">Late</div><div class="sg-stat-value">@attendanceSummary.Late</div></div>
+                                </div>
+                                <div class="col-6 col-sm-4 col-lg">
+                                    <div class="sg-stat"><div class="small sg-muted">Absent</div><div class="sg-stat-value">@attendanceSummary.Absent</div></div>
+                                </div>
+                                <div class="col-6 col-sm-4 col-lg">
+                                    <div class="sg-stat"><div class="small sg-muted">Excused</div><div class="sg-stat-value">@attendanceSummary.Excused</div></div>
+                                </div>
+                                <div class="col-6 col-sm-4 col-lg">
+                                    <div class="sg-stat"><div class="small sg-muted">Unrecorded</div><div class="sg-stat-value">@attendanceSummary.Unrecorded</div></div>
+                                </div>
+                            </div>
+                            <dl class="row small mb-1">
+                                <dt class="col-sm-7">Counting method</dt>
+                                <dd class="col-sm-5">@AttendanceMonitoringRules.MethodLabel(policy)</dd>
+                                <dt class="col-sm-7">Accumulated absence units (including applicable late conversion)</dt>
+                                <dd class="col-sm-5">@attendanceSummary.AbsenceUnits.ToString("0.##") @AttendanceMonitoringRules.UnitLabel(policy)</dd>
+                                <dt class="col-sm-7">Current consecutive absences</dt>
+                                <dd class="col-sm-5">@attendanceSummary.ConsecutiveAbsences</dd>
+                                <dt class="col-sm-7">Longest confirmed absence streak</dt>
+                                <dd class="col-sm-5">@attendanceSummary.LongestConsecutiveAbsences</dd>
+                                <dt class="col-sm-7">Current threshold value</dt>
+                                <dd class="col-sm-5">@AttendanceMonitoringRules.ThresholdText(policy, attendanceSummary.ThresholdValue)</dd>
+                                <dt class="col-sm-7">Absence warning threshold</dt>
+                                <dd class="col-sm-5">@AttendanceMonitoringRules.ThresholdText(policy, policy.AbsenceWarningThreshold)</dd>
+                                <dt class="col-sm-7">Absence drop-review threshold</dt>
+                                <dd class="col-sm-5">@(policy.DropReviewWhenExceeded ? "Above " : "At or above ")@AttendanceMonitoringRules.ThresholdText(policy, policy.AbsenceDropReviewThreshold)</dd>
+                                @if (policy.LateWarningThreshold.HasValue || policy.LateDropReviewThreshold.HasValue)
+                                {
+                                    <dt class="col-sm-7">Independent late warning / drop-review counts</dt>
+                                    <dd class="col-sm-5">@(policy.LateWarningThreshold?.ToString() ?? "—") / @(policy.LateDropReviewThreshold?.ToString() ?? "—")</dd>
+                                }
+                            </dl>
+                            @if (policy.ThresholdUnit == AttendanceThresholdUnit.PercentageOfScheduled)
+                            {
+                                <p class="small sg-muted mb-2">Percentage is based on the registered non-cancelled schedule (@attendanceSummary.ScheduledUnits.ToString("0.##") @AttendanceMonitoringRules.UnitLabel(policy)). Alerts remain provisional if the term schedule is incomplete.</p>
+                            }
+                            @if (policy.CountingMethod == AttendanceCountingMethod.Consecutive)
+                            {
+                                <p class="small sg-muted mb-2">Cancelled meetings are skipped. Present, late, excluded excused absences and unrecorded meetings break a verified streak. Late conversions affect accumulated absence units, not consecutive absences. Drop-review alerts consider the longest confirmed streak.</p>
+                            }
+                            @if (attendanceSummary.Warning || attendanceSummary.DropReview)
+                            {
+                                <p class="small mb-0"><strong>Consult your teacher about your attendance standing.</strong> Reaching a threshold does not automatically drop you from the class.</p>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="p-3 small sg-muted">No published attendance policy has been assigned to this class.</div>
+                    }
+                    @if (pageData.Attendance.Count > 0)
+                    {
+                        <div class="table-responsive">
+                            <table class="table sg-table">
+                                <thead><tr><th scope="col">Date / time (PH)</th><th scope="col">Attendance</th></tr></thead>
+                                <tbody>
+                                    @foreach (var meeting in pageData.Attendance)
+                                    {
+                                        <tr><td>@meeting.Date</td><td>@meeting.Status
+                                            @if (!string.IsNullOrWhiteSpace(meeting.CancellationReason))
+                                            {
+                                                <div class="small sg-muted">@meeting.CancellationReason</div>
+                                            }
+                                        </td></tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="px-3 pb-2 small sg-muted">No conducted or cancelled meetings have been recorded yet.</div>
+                    }
+                    <div class="p-3 small sg-muted">
+                        Cancelled and unrecorded meetings do not count as absences. Attendance monitoring is separate from assessment scores; attendance grade calculation is pending.
+                    </div>
+                </section>
             </div>
         </div>
-    </div>
-}
+    }
+</div>
 
 @code {
     [Parameter] public int Id { get; set; }
 
     private bool loading = true;
-    private bool isEnrolled = false;
-    private bool whatIfEnabled = false;
+    private bool whatIfEnabled;
+    private string componentFilter = "";
+    private string? loadMessage;
+    private string? computationMessage;
+    private PageData? pageData;
+    private GradeComputationService.GradeResult? result;
+    private readonly List<WhatIfComponent> whatIfComponents = new();
+    private WhatIfResult? simulationResult;
+    private GradeComputationService.GradeResult? simulatedStanding;
+    private string? simulationMessage;
+    private int loadGeneration;
 
-    private ClassOffering? offering;
-    private Enrollment? myEnrollment;
-    private string displaySection = "TBD";
+    protected override Task OnParametersSetAsync() => RefreshAsync();
 
-    // For display totals (only graded/what-if items)
-    private decimal earned = 0m;
-    private decimal possible = 0m;
-
-    // Conservative weighted standing (missing components treated as 0)
-    private decimal totalPercent = 0m;
-    private string gradeEquivalent = "—";
-
-    private readonly List<GradeRow> rows = new();
-    private List<ComponentSummary> componentSummaries = new();
-
-    protected override async Task OnInitializedAsync()
+    private async Task RefreshAsync()
     {
-        await LoadAsync();
-        RecomputeTotals();
-    }
-
-    private async Task LoadAsync()
-    {
+        int generation = ++loadGeneration;
+        int classId = Id;
         loading = true;
+        pageData = null;
+        result = null;
+        simulationResult = null;
+        simulatedStanding = null;
+        simulationMessage = null;
+        whatIfComponents.Clear();
+        whatIfEnabled = false;
+        componentFilter = "";
+        loadMessage = null;
+        computationMessage = null;
 
-        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
-        var user = authState.User;
-        var userId = user.FindFirstValue(ClaimTypes.NameIdentifier);
-
-        offering = await Db.ClassOfferings
-            .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.ClassOfferingId == Id);
-
-        if (offering is null)
+        try
         {
-            loading = false;
-            return;
-        }
-
-        myEnrollment = await Db.Enrollments
-            .AsNoTracking()
-            .FirstOrDefaultAsync(e => e.ClassOfferingId == Id && e.StudentUserId == userId);
-
-        isEnrolled = myEnrollment is not null;
-
-        if (!isEnrolled)
-        {
-            loading = false;
-            return;
-        }
-
-        displaySection = string.IsNullOrWhiteSpace(myEnrollment?.Section)
-            ? offering.CourseYearSection
-            : myEnrollment!.Section!;
-
-        var components = await Db.GradingComponents
-            .AsNoTracking()
-            .Where(c => c.ClassOfferingId == Id && c.IsEnabled)
-            .OrderBy(c => c.ComponentType)
-            .ToListAsync();
-
-        var compIds = components.Select(c => c.GradingComponentId).ToList();
-
-        var items = await Db.ComponentItems
-            .AsNoTracking()
-            .Where(i => compIds.Contains(i.GradingComponentId))
-            .OrderBy(i => i.GradingComponentId)
-            .ThenBy(i => i.OrderNo)
-            .ToListAsync();
-
-        var itemIds = items.Select(i => i.ComponentItemId).ToList();
-
-        var scores = await Db.ScoreEntries
-            .AsNoTracking()
-            .Where(s => s.StudentUserId == userId && itemIds.Contains(s.ComponentItemId))
-            .ToListAsync();
-
-        rows.Clear();
-
-        foreach (var item in items)
-        {
-            var comp = components.First(c => c.GradingComponentId == item.GradingComponentId);
-            var entry = scores.FirstOrDefault(s => s.ComponentItemId == item.ComponentItemId);
-
-            rows.Add(new GradeRow
-            {
-                GradingComponentId = comp.GradingComponentId,
-                ComponentType = comp.ComponentType,
-                ComponentOrder = (int)comp.ComponentType, // stable-ish ordering; can refine if needed
-                ComponentName = GetComponentDisplayName(comp.ComponentType),
-                ComponentWeightPercent = comp.WeightPercent,
-
-                ItemLabel = item.Label,
-                MaxScore = item.MaxScore,
-
-                ActualScore = entry?.Score,
-                WhatIfScore = null
-            });
-        }
-
-        loading = false;
-    }
-
-    private string GetComponentDisplayName(ComponentType t)
-    {
-        if (offering is null) return t.ToString();
-        return GradingTemplateService.GetComponentDisplayName(t, offering.ClassType);
-    }
-
-    /// <summary>
-    /// Conservative policy:
-    /// - Overall standing is weighted over 100% always (no renormalization).
-    /// - Missing/ungraded components contribute 0.
-    /// - Quizzes apply "Consideration Quiz replaces the lowest" per period (Prelim/Midterm/Finals).
-    /// - Major Exams apply internal weighting: 1/4 prelim, 1/4 midterm, 1/2 finals.
-    /// </summary>
-    private void RecomputeTotals()
-    {
-        // totals for display (only graded/what-if items)
-        decimal e = 0m;
-        decimal p = 0m;
-
-        componentSummaries = new List<ComponentSummary>();
-
-        // overall weighted standing (0..100)
-        decimal weightedStandingTotal = 0m;
-
-        // group per component
-        var groups = rows.GroupBy(r => new
-        {
-            r.GradingComponentId,
-            r.ComponentType,
-            r.ComponentName,
-            r.ComponentWeightPercent,
-            r.ComponentOrder
-        });
-
-        foreach (var g in groups)
-        {
-            decimal? compPercent;
-
-            // ✅ Quizzes: consideration replaces lowest (even if only one base quiz exists so far)
-            if (g.Key.ComponentType == ComponentType.Quizzes)
-            {
-                var quizResult = ComputeQuizzesPercentWithReplacement(g.ToList(), whatIfEnabled);
-                compPercent = quizResult.Percent;
-
-                // display totals: count only rows that were chosen and have scores
-                foreach (var chosen in quizResult.ChosenRows)
-                {
-                    var sc = GetEffectiveScore(chosen, whatIfEnabled);
-                    if (!sc.HasValue) continue;
-
-                    e += Clamp(sc.Value, 0, chosen.MaxScore);
-                    p += chosen.MaxScore;
-                }
-            }
-            // ✅ Major Exams (Lecture): 25/25/50 internal weighting
-            else if (g.Key.ComponentType == ComponentType.MajorOrPractical
-                     && g.Key.ComponentName.Contains("Major", StringComparison.OrdinalIgnoreCase))
-            {
-                compPercent = ComputeMajorExamPercent25_25_50(g, whatIfEnabled);
-
-                // display totals: only count scored/what-if rows
-                foreach (var r in g)
-                {
-                    var sc = GetEffectiveScore(r, whatIfEnabled);
-                    if (!sc.HasValue) continue;
-
-                    e += Clamp(sc.Value, 0, r.MaxScore);
-                    p += r.MaxScore;
-                }
-            }
+            var data = await ReadPageAsync(classId);
+            if (generation != loadGeneration) return;
+            pageData = data;
+            if (pageData is null)
+                loadMessage = "This class or its active grading configuration is not available to your account.";
             else
             {
-                // Normal components: progress percent (scored-only), but overall standing remains conservative
-                decimal compEarned = 0m;
-                decimal compPossible = 0m;
-
-                foreach (var r in g)
-                {
-                    var sc = GetEffectiveScore(r, whatIfEnabled);
-                    if (!sc.HasValue) continue;
-
-                    compEarned += Clamp(sc.Value, 0, r.MaxScore);
-                    compPossible += r.MaxScore;
-
-                    e += Clamp(sc.Value, 0, r.MaxScore);
-                    p += r.MaxScore;
-                }
-
-                compPercent = (compPossible <= 0m) ? (decimal?)null : (compEarned / compPossible) * 100m;
-            }
-
-            // Contribution: missing/ungraded -> 0
-            var contribution = (compPercent.HasValue)
-                ? compPercent.Value * (g.Key.ComponentWeightPercent / 100m)
-                : 0m;
-
-            weightedStandingTotal += contribution;
-
-            componentSummaries.Add(new ComponentSummary
-            {
-                OrderNo = g.Key.ComponentOrder,
-                Name = g.Key.ComponentName,
-                WeightPercent = g.Key.ComponentWeightPercent,
-                CurrentPercent = compPercent,
-                Contribution = contribution
-            });
-        }
-
-        earned = e;
-        possible = p;
-
-        // ✅ Conservative standing: no renormalization
-        totalPercent = weightedStandingTotal;
-
-        gradeEquivalent = ToGradeEquivalent(totalPercent);
-
-        StateHasChanged();
-    }
-
-    // -----------------------
-    // Quizzes: replacement rule
-    // -----------------------
-    private enum QuizPeriod { Prelim, Midterm, Finals, Unknown }
-    private enum QuizKind { Short, Long, Consideration, Other }
-
-    private static QuizPeriod GetQuizPeriod(string label)
-    {
-        if (label.StartsWith("Prelim", StringComparison.OrdinalIgnoreCase)) return QuizPeriod.Prelim;
-        if (label.StartsWith("Midterm", StringComparison.OrdinalIgnoreCase)) return QuizPeriod.Midterm;
-        if (label.StartsWith("Final", StringComparison.OrdinalIgnoreCase) || label.StartsWith("Finals", StringComparison.OrdinalIgnoreCase))
-            return QuizPeriod.Finals;
-
-        return QuizPeriod.Unknown;
-    }
-
-    private static QuizKind GetQuizKind(string label)
-    {
-        if (label.Contains("Short Quiz", StringComparison.OrdinalIgnoreCase)) return QuizKind.Short;
-        if (label.Contains("Long Quiz", StringComparison.OrdinalIgnoreCase)) return QuizKind.Long;
-        if (label.Contains("Consideration Quiz", StringComparison.OrdinalIgnoreCase)) return QuizKind.Consideration;
-        return QuizKind.Other;
-    }
-
-    private static decimal? GetEffectiveScore(GradeRow r, bool whatIfEnabled)
-    {
-        if (r.ActualScore.HasValue) return r.ActualScore;
-        if (whatIfEnabled && r.WhatIfScore.HasValue) return r.WhatIfScore;
-        return null;
-    }
-
-    private sealed class QuizComputeResult
-    {
-        public decimal? Percent { get; set; }
-        public List<GradeRow> ChosenRows { get; set; } = new();
-    }
-
-    private static QuizComputeResult ComputeQuizzesPercentWithReplacement(
-        List<GradeRow> quizRows,
-        bool whatIfEnabled)
-    {
-        decimal earned = 0m;
-        decimal possible = 0m;
-
-        var chosen = new List<GradeRow>();
-
-        foreach (var pg in quizRows.GroupBy(r => GetQuizPeriod(r.ItemLabel)))
-        {
-            if (pg.Key == QuizPeriod.Unknown) continue;
-
-            var shortRow = pg.FirstOrDefault(r => GetQuizKind(r.ItemLabel) == QuizKind.Short);
-            var longRow = pg.FirstOrDefault(r => GetQuizKind(r.ItemLabel) == QuizKind.Long);
-            var consRow = pg.FirstOrDefault(r => GetQuizKind(r.ItemLabel) == QuizKind.Consideration);
-
-            decimal? shortScore = shortRow is null ? null : GetEffectiveScore(shortRow, whatIfEnabled);
-            decimal? longScore = longRow is null ? null : GetEffectiveScore(longRow, whatIfEnabled);
-            decimal? consScore = consRow is null ? null : GetEffectiveScore(consRow, whatIfEnabled);
-
-            decimal? shortPct = (shortRow is not null && shortScore.HasValue && shortRow.MaxScore > 0m)
-                ? shortScore.Value / shortRow.MaxScore
-                : null;
-
-            decimal? longPct = (longRow is not null && longScore.HasValue && longRow.MaxScore > 0m)
-                ? longScore.Value / longRow.MaxScore
-                : null;
-
-            decimal? consPct = (consRow is not null && consScore.HasValue && consRow.MaxScore > 0m)
-                ? consScore.Value / consRow.MaxScore
-                : null;
-
-            if (shortPct is null && longPct is null && consPct is null)
-                continue;
-
-            var slotRows = new List<(GradeRow row, decimal pct)>();
-
-            if (shortPct.HasValue && shortRow is not null)
-                slotRows.Add((shortRow, shortPct.Value));
-
-            if (longPct.HasValue && longRow is not null)
-                slotRows.Add((longRow, longPct.Value));
-
-            // ✅ Replacement logic
-            if (consPct.HasValue)
-            {
-                if (slotRows.Count >= 2)
-                {
-                    var idxLow = slotRows[0].pct <= slotRows[1].pct ? 0 : 1;
-                    if (consPct.Value > slotRows[idxLow].pct)
-                    {
-                        slotRows[idxLow] = (slotRows[idxLow].row, consPct.Value);
-                    }
-                }
-                else if (slotRows.Count == 1)
-                {
-                    // ✅ Only one base quiz exists so far: replace it if consideration is higher
-                    if (consPct.Value > slotRows[0].pct)
-                    {
-                        slotRows[0] = (slotRows[0].row, consPct.Value);
-                    }
-                }
-                else
-                {
-                    // No short/long yet but consideration exists
-                    if (consRow is not null)
-                        slotRows.Add((consRow, consPct.Value));
-                }
-            }
-
-            foreach (var (row, pct) in slotRows)
-            {
-                chosen.Add(row);
-                earned += pct * row.MaxScore;
-                possible += row.MaxScore;
+                // Both the real summary and simulation follow the same active, approved weights.
+                whatIfComponents.AddRange(pageData.Configuration.Components
+                    .Where(c => c.IsEnabled)
+                    .Select(c => new WhatIfComponent { Rule = c }));
+                RecomputeTotals();
             }
         }
-
-        var percent = possible <= 0m ? (decimal?)null : (earned / possible) * 100m;
-
-        return new QuizComputeResult
+        catch (Exception)
         {
-            Percent = percent,
-            ChosenRows = chosen
-        };
+            if (generation != loadGeneration) return;
+            // Do not expose database, other-student, or internal exception details.
+            pageData = null;
+            result = null;
+            loadMessage = "Unable to load your grades safely. Please refresh or contact your teacher.";
+        }
+        finally
+        {
+            if (generation == loadGeneration) loading = false;
+        }
     }
 
-    // -----------------------
-    // Major Exams: 25/25/50 internal rule
-    // -----------------------
-    private static bool IsPrelim(string label) => label.StartsWith("Prelim", StringComparison.OrdinalIgnoreCase);
-    private static bool IsMidterm(string label) => label.StartsWith("Midterm", StringComparison.OrdinalIgnoreCase);
-    private static bool IsFinals(string label) =>
-        label.StartsWith("Final", StringComparison.OrdinalIgnoreCase) ||
-        label.StartsWith("Finals", StringComparison.OrdinalIgnoreCase);
-
-    private static decimal GetMajorExamFactor(string label)
+    private async Task<PageData?> ReadPageAsync(int classId)
     {
-        if (IsPrelim(label)) return 0.25m;
-        if (IsMidterm(label)) return 0.25m;
-        if (IsFinals(label)) return 0.50m;
-        return 0m;
-    }
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        var studentId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!principal.IsInRole("Student") || string.IsNullOrWhiteSpace(studentId)) return null;
 
-    private static decimal? ComputeMajorExamPercent25_25_50(IEnumerable<GradeRow> examRows, bool whatIfEnabled)
-    {
-        decimal weightedPctSum = 0m;
-        bool anyRecognized = false;
+        // A fresh scope prevents stale tracked entities in an interactive circuit.
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var account = await users.FindByIdAsync(studentId);
+        if (account is null || !await users.IsInRoleAsync(account, "Student") ||
+            (users.SupportsUserLockout && await users.IsLockedOutAsync(account)))
+            return null;
 
-        foreach (var r in examRows)
+        // Authorize the actual linked enrollment, not merely the route ID.
+        var enrollment = await db.Enrollments.AsNoTracking()
+            .SingleOrDefaultAsync(e => e.ClassOfferingId == classId && e.StudentUserId == studentId);
+        if (enrollment is null) return null;
+
+        var offering = await db.ClassOfferings.AsNoTracking()
+            .SingleOrDefaultAsync(c => c.ClassOfferingId == classId);
+        if (offering is null) return null;
+
+        var revision = await db.GradingConfigurationRevisions.AsNoTracking()
+            .SingleOrDefaultAsync(r => r.ClassOfferingId == classId &&
+                r.Status == GradingConfigurationStatus.Locked);
+        if (revision is null || !revision.ActivatedAtUtc.HasValue || !revision.LockedAtUtc.HasValue ||
+            !revision.PresentedAtUtc.HasValue || !revision.PresentationRecordedAtUtc.HasValue ||
+            !revision.ResponsibilityAcknowledged)
+            return null;
+
+        var configuration = JsonSerializer.Deserialize<GradingConfigurationDefinition>(revision.ConfigurationJson);
+        GradingConfigurationRules.ValidateOrThrow(configuration);
+        if (configuration is null) return null;
+
+        var components = await db.GradingComponents.AsNoTracking()
+            .Where(c => c.ClassOfferingId == classId).ToListAsync();
+        if (components.GroupBy(c => c.ComponentType).Any(g => g.Count() != 1))
+            throw new InvalidOperationException("Duplicate components.");
+
+        var rules = configuration.Components.Where(c => c.IsEnabled)
+            .ToDictionary(c => c.ComponentType);
+
+        foreach (var rule in rules.Values)
         {
-            var factor = GetMajorExamFactor(r.ItemLabel);
-            if (factor <= 0m) continue;
+            var stored = components.SingleOrDefault(c => c.ComponentType == rule.ComponentType);
+            if (stored is null || !stored.IsEnabled || stored.WeightPercent != rule.WeightPercent)
+                throw new InvalidOperationException("Active grading rules do not match the saved configuration.");
+        }
+        if (components.Any(c => c.IsEnabled && !rules.ContainsKey(c.ComponentType)))
+            throw new InvalidOperationException("Unapproved component.");
 
-            anyRecognized = true;
+        var enabled = components.Where(c => c.IsEnabled)
+            .ToDictionary(c => c.GradingComponentId);
+        var componentIds = enabled.Keys.ToList();
 
-            var sc = GetEffectiveScore(r, whatIfEnabled);
-            if (!sc.HasValue || r.MaxScore <= 0m)
+        var items = await db.ComponentItems.AsNoTracking()
+            .Where(i => componentIds.Contains(i.GradingComponentId))
+            .OrderBy(i => i.OrderNo).ToListAsync();
+        var itemIds = items.Select(i => i.ComponentItemId).ToList();
+
+        // Never read another student's score or laboratory submission.
+        var scores = await db.ScoreEntries.AsNoTracking()
+            .Where(s => s.StudentUserId == studentId && itemIds.Contains(s.ComponentItemId))
+            .ToListAsync();
+        var labEvidence = await db.LabActivitySubmissions.AsNoTracking()
+            .Where(s => s.StudentUserId == studentId && itemIds.Contains(s.ComponentItemId))
+            .Select(s => s.ComponentItemId).Distinct().ToListAsync();
+
+        // V2 scores belong to the linked enrollment, even if they were saved
+        // before the student registered. Both class and enrollment are scoped.
+        var v2Scores = await db.AssessmentScoreRecords.AsNoTracking()
+            .Where(s => s.ClassOfferingId == classId && s.EnrollmentId == enrollment.EnrollmentId)
+            .ToListAsync();
+        var currentScores = await AssessmentScoreRecordRules.LoadCurrentScoresAsync(db, v2Scores);
+        var v2ByItem = currentScores.ToDictionary(s => s.Score.ComponentItemId, s => s.Score);
+        if (v2Scores.Any(s => !itemIds.Contains(s.ComponentItemId)))
+            throw new InvalidOperationException("Assessment evidence conflicts with the active configuration.");
+
+        var byItem = scores.GroupBy(s => s.ComponentItemId).ToDictionary(g => g.Key, g => g.ToList());
+        var recordedLabItems = labEvidence.ToHashSet();
+        var rows = new List<GradeRow>();
+        var assessmentInputs = new List<GradeComputationService.AssessmentScore>();
+        bool hasReviewEvidence = false;
+
+        foreach (var item in items.OrderBy(i => enabled[i.GradingComponentId].ComponentType).ThenBy(i => i.OrderNo))
+        {
+            var type = enabled[item.GradingComponentId].ComponentType;
+            var rule = rules[type];
+            byItem.TryGetValue(item.ComponentItemId, out var entries);
+            v2ByItem.TryGetValue(item.ComponentItemId, out var scoreRecord);
+            bool hasLegacyEvidence = entries?.Count > 0 || recordedLabItems.Contains(item.ComponentItemId);
+            bool hasEvidence = scoreRecord is not null || hasLegacyEvidence;
+            bool weekly = type == ComponentType.Activity;
+            bool conducted = weekly && WeeklyActivityRules.IsConducted(item.WeeklyStatus);
+            bool documented = weekly && WeeklyActivityRules.IsDocumented(item.WeeklyStatus);
+            bool excluded = weekly && WeeklyActivityRules.IsExcluded(item.WeeklyStatus);
+            bool maximumConfirmed = item.IsMaxScoreConfirmed && item.MaxScore > 0m &&
+                item.MaxScoreConfirmedAtUtc.HasValue && !string.IsNullOrWhiteSpace(item.MaxScoreConfirmedByUserId);
+            bool optionalUnusedQuiz = type == ComponentType.Quizzes &&
+                item.Kind == QuizKind.Consideration &&
+                rule.CalculationMode != GradeCalculationMode.QuizReplacement;
+
+            // Attendance is recorded by meetings rather than the generated Week 01-18 slots.
+            // Do not silently use any legacy attendance scores as Version 2 evidence.
+            if (type == ComponentType.Attendance || optionalUnusedQuiz)
             {
-                // missing => 0 for this part
+                if (hasEvidence) hasReviewEvidence = true;
                 continue;
             }
 
-            var pct = Clamp(sc.Value, 0, r.MaxScore) / r.MaxScore; // 0..1
-            weightedPctSum += pct * factor;
+            bool visible = weekly ? documented : maximumConfirmed;
+            bool needsReview = hasLegacyEvidence ||
+                               (scoreRecord is not null && (!visible || excluded || !maximumConfirmed)) ||
+                               (conducted && string.IsNullOrWhiteSpace(item.ActivityTitle)) ||
+                               (weekly && !Enum.IsDefined(item.WeeklyStatus));
+
+            // Preserve future slots as ungraded computation inputs for completeness,
+            // but never render those placeholders as student-facing assessments.
+            if (!visible && !hasEvidence && !needsReview)
+            {
+                assessmentInputs.Add(new(item.ComponentItemId, type, item.Label,
+                    0m, null, item.Period, item.Kind,
+                    weekly ? item.WeeklyStatus : WeeklyActivityStatus.Unrecorded, item.ActivityTitle));
+                continue;
+            }
+
+            var deadlines = AssessmentScoringRules.ReadDeadlineHistory(item.SubmissionDeadlineHistoryJson);
+            var effectiveDeadline = rule.LateSubmission.IsEnabled ? deadlines.LastOrDefault()?.DeadlineUtc : null;
+            IReadOnlyList<decimal?>? rubricEvidence = null;
+            if (scoreRecord is not null && !needsReview)
+            {
+                try
+                {
+                    AssessmentScoreRecordRules.Verify(scoreRecord, item, rule, revision.Id, effectiveDeadline);
+                    rubricEvidence = AssessmentScoreRecordRules.ReadRubric(scoreRecord);
+                }
+                catch (Exception)
+                {
+                    needsReview = true;
+                }
+            }
+            var row = new GradeRow
+            {
+                Item = item,
+                Rule = rule,
+                HasConfirmedMaximum = maximumConfirmed,
+                NeedsReview = needsReview,
+                ActualScore = !needsReview && !excluded && maximumConfirmed ? scoreRecord?.FinalRawScore : null,
+                ScoreRecord = !needsReview ? scoreRecord : null,
+                RubricEvidence = !needsReview ? rubricEvidence : null,
+                Deadline = effectiveDeadline,
+                OriginalDeadline = rule.LateSubmission.IsEnabled ? deadlines.FirstOrDefault()?.DeadlineUtc : null
+            };
+
+            rows.Add(row);
+            if (needsReview) hasReviewEvidence = true;
         }
 
-        if (!anyRecognized) return null;
+        // The full registered schedule is needed for percentage thresholds, but
+        // scheduled meetings remain hidden from the student's recorded meeting list.
+        var recordedAttendance = await db.AttendanceRecords.AsNoTracking()
+            .Where(r => r.ClassOfferingId == classId && r.EnrollmentId == enrollment.EnrollmentId)
+            .ToListAsync();
+        var attendanceByMeeting = recordedAttendance.ToDictionary(r => r.AttendanceMeetingId);
+        var meetings = await db.AttendanceMeetings.AsNoTracking()
+            .Where(m => m.ClassOfferingId == classId)
+            .OrderBy(m => m.MeetingDate).ThenBy(m => m.StartTime)
+            .ToListAsync();
+        var attendancePolicy = await db.ClassAttendancePolicies.AsNoTracking()
+            .Where(a => a.ClassOfferingId == classId && a.AttendancePolicy.PublishedAtUtc != null)
+            .Select(a => a.AttendancePolicy).SingleOrDefaultAsync();
+        var attendanceSummary = attendancePolicy is null ? null :
+            AttendanceMonitoringRules.Compute(attendancePolicy, meetings, recordedAttendance);
+        var facultyModes = await db.FacultyMeetingReports.AsNoTracking()
+            .Where(r => r.ClassOfferingId == classId)
+            .Select(r => new { r.AttendanceMeetingId, r.Revision, r.Mode }).ToListAsync();
+        var modeByMeeting = facultyModes.GroupBy(r => r.AttendanceMeetingId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.Revision).First().Mode);
+        var attendance = meetings.Where(m => m.Status == AttendanceMeetingStatus.Conducted ||
+            m.Status == AttendanceMeetingStatus.Cancelled).Select(m => new AttendanceDisplay(
+            $"{m.MeetingDate:yyyy-MM-dd} · {m.StartTime:hh:mm tt}–{m.EndTime:hh:mm tt}" +
+                (m.Status == AttendanceMeetingStatus.Conducted ? " · " + FacultyMeetingModeLabels.Display(
+                    modeByMeeting.TryGetValue(m.Id, out var mode) ? mode : (FacultyMeetingMode?)null) : ""),
+            m.Status == AttendanceMeetingStatus.Cancelled ? "Cancelled" :
+                attendanceByMeeting.TryGetValue(m.Id, out var record)
+                    ? AttendanceMonitoringRules.StatusLabel(record.Status) : "Not recorded",
+            m.Status == AttendanceMeetingStatus.Cancelled ? m.CancellationReason : null)).ToList();
 
-        return weightedPctSum * 100m; // 0..100
+        // Participation is private, enrollment-scoped and read-only for students.
+        // Audit actors/reasons and voided snapshots never enter the display DTO.
+        bool recitationEnabled = rules.ContainsKey(ComponentType.Recitation);
+        var participationEvents = await db.ParticipationOpportunityEvents.AsNoTracking()
+            .Where(e => e.ClassOfferingId == classId && e.EnrollmentId == enrollment.EnrollmentId)
+            .ToListAsync();
+        var conductedMeetings = meetings.Where(m => m.Status == AttendanceMeetingStatus.Conducted)
+            .ToDictionary(m => m.Id);
+        var currentParticipation = ParticipationMonitoringRules.Latest(participationEvents)
+            .Where(e => e.Outcome != ParticipationOutcome.Voided && conductedMeetings.ContainsKey(e.AttendanceMeetingId))
+            .OrderByDescending(e => conductedMeetings[e.AttendanceMeetingId].MeetingDate)
+            .ThenByDescending(e => conductedMeetings[e.AttendanceMeetingId].StartTime)
+            .ThenByDescending(e => e.Id).ToList();
+        var participationSummary = ParticipationMonitoringRules.Compute(currentParticipation);
+        int noOpportunityRecorded = conductedMeetings.Count -
+            currentParticipation.Select(e => e.AttendanceMeetingId).Distinct().Count();
+        var participation = currentParticipation.Select(e =>
+        {
+            var meeting = conductedMeetings[e.AttendanceMeetingId];
+            return new ParticipationDisplay(e.OpportunityKey,
+                $"{meeting.MeetingDate:yyyy-MM-dd} · {meeting.StartTime:hh:mm tt}",
+                e.Method, e.Outcome, e.Topic, e.StudentFeedback);
+        }).ToList();
+
+        var section = string.IsNullOrWhiteSpace(enrollment.Section)
+            ? offering.CourseYearSection : enrollment.Section;
+
+        return new PageData(offering, section, revision.RevisionNumber,
+            configuration, rows, assessmentInputs, attendance, attendancePolicy, attendanceSummary,
+            hasReviewEvidence, recitationEnabled, participation, participationSummary, noOpportunityRecorded);
     }
 
-    // -----------------------
-    // Utilities + UI helpers
-    // -----------------------
-    private static decimal Clamp(decimal v, decimal min, decimal max)
-        => (v < min) ? min : (v > max) ? max : v;
-
-    private static string ToGradeEquivalent(decimal percent)
+    private void RecomputeTotals()
     {
-        if (percent >= 96) return "1.00";
-        if (percent >= 93) return "1.25";
-        if (percent >= 90) return "1.50";
-        if (percent >= 87) return "1.75";
-        if (percent >= 84) return "2.00";
-        if (percent >= 81) return "2.25";
-        if (percent >= 78) return "2.50";
-        if (percent >= 75) return "3.00";
-        return "5.00";
+        result = null;
+        computationMessage = null;
+        if (pageData is null) return;
+
+        foreach (var row in pageData.Rows)
+            row.ItemPercentage = null;
+
+        if (pageData.HasReviewEvidence)
+        {
+            computationMessage = "Stored assessment evidence requires review before a standing can be calculated. Please contact your teacher.";
+            return;
+        }
+
+        // Actual standing is always calculated using teacher-recorded scores only.
+        try
+        {
+            var inputs = new List<GradeComputationService.AssessmentScore>(pageData.HiddenInputs);
+            foreach (var r in pageData.Rows)
+            {
+                var input = r.ScoreRecord is not null
+                    ? AssessmentScoreRecordRules.ToInput(r.ScoreRecord, r.Item, r.Rule)
+                    : MakeAssessmentInput(r, null);
+                inputs.Add(input);
+                if (!r.Excluded && r.ActualScore.HasValue)
+                    r.ItemPercentage = GradeComputationService.ComputeItemPercent(input, r.Rule);
+            }
+            result = GradeComputationService.Compute(pageData.Configuration, inputs);
+        }
+        catch (Exception)
+        {
+            result = null;
+            foreach (var r in pageData.Rows) r.ItemPercentage = null;
+            computationMessage = "The approved grading rules or recorded scores require review. Please contact your teacher.";
+        }
     }
+
+    // The actual grade is never overwritten. This is a separate, in-memory
+    // simulation using verified net points and the approved aggregation,
+    // weights, transmutation and scale.
+    private void RecomputeSimulation()
+    {
+        simulatedStanding = null;
+        simulationResult = null;
+        simulationMessage = null;
+        foreach (var component in whatIfComponents) component.CalculatedPercent = null;
+        if (pageData is not null)
+            foreach (var row in pageData.Rows) row.WhatIfItemPercentage = null;
+
+        if (!whatIfEnabled || pageData is null || whatIfComponents.Count == 0)
+            return;
+
+        if (result is null || pageData.HasReviewEvidence)
+        {
+            simulationMessage = "The recorded grades must be available for review-free calculation before running a simulation.";
+            return;
+        }
+
+        if (pageData.Rows.Any(r => r.WhatIfNetScore.HasValue && !r.IsWhatIfValid))
+        {
+            simulationMessage = "Each What-If net score must be between zero and its confirmed maximum, with at most two decimal places.";
+            return;
+        }
+
+        try
+        {
+            // The actual grade pipeline verifies rubric and lateness evidence.
+            // Its FinalRawScore is already net of any deduction. For the
+            // simulation, replace only the net-point inputs; use a DEEP COPY
+            // of the configuration expressed in direct net points, so neither
+            // rubric aggregation nor late deductions are applied a second time.
+            var simulationConfiguration = JsonSerializer.Deserialize<GradingConfigurationDefinition>(
+                JsonSerializer.Serialize(pageData.Configuration))
+                ?? throw new InvalidOperationException("Cannot copy grading configuration.");
+
+            foreach (var rule in simulationConfiguration.Components.Where(c => c.IsEnabled))
+            {
+                rule.EntryMode = AssessmentEntryMode.Direct;
+                rule.RubricCriteria.Clear();
+                rule.LateSubmission.IsEnabled = false;
+            }
+
+            var simulatedRules = simulationConfiguration.Components.Where(c => c.IsEnabled)
+                .ToDictionary(c => c.ComponentType);
+
+            var inputs = new List<GradeComputationService.AssessmentScore>(pageData.HiddenInputs);
+            foreach (var row in pageData.Rows)
+            {
+                decimal? score = row.CanSimulate && row.WhatIfNetScore.HasValue
+                    ? row.WhatIfNetScore
+                    : row.ActualScore;
+                var input = MakeAssessmentInput(row, score);
+                inputs.Add(input);
+                if (row.CanSimulate && row.WhatIfNetScore.HasValue)
+                    row.WhatIfItemPercentage = GradeComputationService.ComputeItemPercent(
+                        input, simulatedRules[row.Rule.ComponentType]);
+            }
+
+            // Reuse the actual computation service for point totals, weighted
+            // exam periods, consideration quiz replacement, transmutation,
+            // and active-component normalization. No EF writes are involved.
+            simulatedStanding = GradeComputationService.Compute(simulationConfiguration, inputs);
+            foreach (var component in whatIfComponents)
+                component.CalculatedPercent = simulatedStanding.Components
+                    .FirstOrDefault(c => c.ComponentType == component.Rule.ComponentType)?.Percentage;
+        }
+        catch (Exception)
+        {
+            simulatedStanding = null;
+            foreach (var component in whatIfComponents) component.CalculatedPercent = null;
+            foreach (var row in pageData.Rows) row.WhatIfItemPercentage = null;
+            simulationMessage = "Unable to calculate this scenario safely. Clear your What-If inputs or refresh.";
+            return;
+        }
+
+        if (whatIfComponents.Any(c => !c.IsValid))
+        {
+            simulationMessage = "Each expected final component percentage must be between 0 and 100 with at most two decimal places.";
+            return;
+        }
+
+        // One effective percentage per enabled component: an explicit override
+        // takes precedence, otherwise use the simulated assessment average.
+        // Missing levels remain unknown, never zero.
+        if (whatIfComponents.Any(c => !c.EffectivePercent.HasValue))
+            return;
+
+        if (whatIfComponents.Sum(c => c.Rule.WeightPercent) != 100m)
+        {
+            simulationMessage = "The approved enabled component weights do not total 100%.";
+            return;
+        }
+
+        // Component percentages already include any multiplier and base.
+        // Apply their approved weight exactly once.
+        decimal overall = whatIfComponents.Sum(c => c.Contribution!.Value);
+        var equivalent = pageData.Configuration.GradeScale
+            .Where(s => s.MinimumPercent <= overall)
+            .OrderByDescending(s => s.MinimumPercent)
+            .FirstOrDefault();
+
+        simulationResult = new WhatIfResult(overall, equivalent?.Equivalent, equivalent?.IsPassing);
+    }
+
+    private static GradeComputationService.AssessmentScore MakeAssessmentInput(GradeRow r, decimal? score)
+        => new GradeComputationService.AssessmentScore(
+            r.Item.ComponentItemId, r.Rule.ComponentType, r.Item.Label,
+            r.HasConfirmedMaximum && !r.Excluded ? r.Item.MaxScore : 0m,
+            r.Excluded ? null : score, r.Item.Period, r.Item.Kind,
+            r.Item.WeeklyStatus, r.Item.ActivityTitle,
+            EffectiveDeadlineUtc: r.Deadline);
 
     private void ResetWhatIf()
     {
-        foreach (var r in rows) r.WhatIfScore = null;
-        RecomputeTotals();
+        foreach (var component in whatIfComponents) component.ExpectedPercent = null;
+        if (pageData is not null)
+            foreach (var row in pageData.Rows) row.WhatIfNetScore = null;
+        RecomputeSimulation();
     }
 
+    private void ClearItemWhatIf(GradeRow row)
+    {
+        row.WhatIfNetScore = null;
+        RecomputeSimulation();
+    }
+
+    // Display-only deadline tracking: uses the same approved policy and exact
+    // Philippine calendar-day algorithm as score encoding. Never creates or
+    // changes a score, never treats an unrecorded submission as a confirmed absence.
+    private static List<PendingDeadline> GetPendingDeadlines(
+        IEnumerable<GradeRow> rows, DateTimeOffset now)
+    {
+        var pending = new List<PendingDeadline>();
+        foreach (var row in rows)
+        {
+            // Rows are already scoped to this student, the active revision,
+            // and visible assessments. A weekly activity must be conducted.
+            if (row.Deadline is not DateTimeOffset deadline ||
+                !row.Rule.LateSubmission.IsEnabled ||
+                row.NeedsReview || row.Excluded ||
+                (row.IsWeekly && !row.IsConducted) ||
+                row.ScoreRecord is not null || row.ActualScore.HasValue)
+                continue;
+
+            int late = AssessmentScoringRules.CalendarDaysLate(deadline, now);
+            int daysUntil = Math.Max(0, (deadline.ToOffset(AssessmentScoringRules.PhilippineOffset).Date -
+                now.ToOffset(AssessmentScoringRules.PhilippineOffset).Date).Days);
+            var days = row.Rule.LateSubmission.Days;
+            bool forfeiture = late > days.Count;
+            decimal deduction = late == 0 ? 0m : forfeiture ? 100m : days[late - 1].DeductionPercent;
+            pending.Add(new PendingDeadline(row, deadline, daysUntil, late, deduction, forfeiture));
+        }
+
+        return pending.OrderBy(d => d.Deadline)
+            .ThenBy(d => d.Row.Rule.ComponentType)
+            .ThenBy(d => d.Row.Item.OrderNo).ToList();
+    }
+
+    private sealed record PendingDeadline(
+        GradeRow Row, DateTimeOffset Deadline, int CalendarDaysUntil,
+        int DaysLate, decimal DeductionPercent, bool ForfeitureRisk);
+
+    private static string InputNumber(decimal? value) =>
+        value?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) ?? "";
+
+    private string ComponentName(ComponentType type) => pageData is null ? type.ToString() :
+        GradingTemplateService.GetComponentDisplayName(type, pageData.Offering.ClassType);
+
+    private static string Number(decimal? value) => value?.ToString("0.##") ?? "—";
+    private static string Percent(decimal? value) => value.HasValue ? $"{value.Value:0.##}%" : "—";
+    private static string ExactPercent(decimal? value) => value.HasValue ? $"{value.Value:0.00####}%" : "—";
+    private static string PhilippineTime(DateTimeOffset value) =>
+        value.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd hh:mm tt") + " (PH time)";
     private void Back() => Nav.NavigateTo("/student/subjects");
 
-    private Dictionary<string, object> ResetWhatIfButtonAttributes
+    private sealed record AttendanceDisplay(string Date, string Status, string? CancellationReason);
+
+    private sealed record ParticipationDisplay(string Key, string Meeting, ParticipationMethod Method,
+        ParticipationOutcome Outcome, string Topic, string? Feedback);
+
+    private sealed record PageData(
+        ClassOffering Offering,
+        string Section,
+        int RevisionNumber,
+        GradingConfigurationDefinition Configuration,
+        List<GradeRow> Rows,
+        List<GradeComputationService.AssessmentScore> HiddenInputs,
+        List<AttendanceDisplay> Attendance,
+        AttendancePolicy? AttendancePolicy,
+        AttendanceMonitoringRules.Summary? AttendanceSummary,
+        bool HasReviewEvidence,
+        bool RecitationEnabled,
+        List<ParticipationDisplay> Participation,
+        ParticipationMonitoringRules.Summary ParticipationSummary,
+        int ConductedMeetingsWithoutOpportunity);
+
+    private sealed record WhatIfResult(decimal OverallPercent, string? GradeEquivalent, bool? IsPassing);
+
+    private sealed class WhatIfComponent
     {
-        get
-        {
-            var attrs = new Dictionary<string, object>();
-            if (!whatIfEnabled)
-                attrs["disabled"] = "disabled";
-            return attrs;
-        }
-    }
+        public ComponentGradingRule Rule { get; init; } = null!;
+        public decimal? ExpectedPercent { get; set; }
+        public decimal? CalculatedPercent { get; set; }
 
-    private Dictionary<string, object> GetWhatIfInputAttributes(GradeRow r)
-    {
-        var attrs = new Dictionary<string, object>();
+        public bool IsValid => !ExpectedPercent.HasValue ||
+            (ExpectedPercent.Value >= 0m && ExpectedPercent.Value <= 100m &&
+             decimal.Round(ExpectedPercent.Value, 2) == ExpectedPercent.Value);
 
-        if (!whatIfEnabled || r.HasActualScore)
-        {
-            attrs["disabled"] = "disabled";
-            return attrs;
-        }
+        public decimal? EffectivePercent => IsValid
+            ? ExpectedPercent ?? CalculatedPercent
+            : null;
 
-        attrs["min"] = "0";
-        attrs["max"] = r.MaxScore.ToString("0.##");
-
-        return attrs;
+        public decimal? Contribution => EffectivePercent is decimal value
+            ? value * Rule.WeightPercent / 100m
+            : null;
     }
 
     private sealed class GradeRow
     {
-        public int GradingComponentId { get; set; }
-        public ComponentType ComponentType { get; set; }
-        public int ComponentOrder { get; set; }
+        public ComponentItem Item { get; init; } = null!;
+        public ComponentGradingRule Rule { get; init; } = null!;
+        public bool HasConfirmedMaximum { get; init; }
+        public bool NeedsReview { get; init; }
+        public decimal? ActualScore { get; init; }
+        public AssessmentScoreRecord? ScoreRecord { get; init; }
+        public IReadOnlyList<decimal?>? RubricEvidence { get; init; }
+        public DateTimeOffset? Deadline { get; init; }
+        public DateTimeOffset? OriginalDeadline { get; init; }
+        public decimal? ItemPercentage { get; set; }
+        public decimal? WhatIfNetScore { get; set; }
+        public decimal? WhatIfItemPercentage { get; set; }
 
-        public string ComponentName { get; set; } = "";
-        public decimal ComponentWeightPercent { get; set; }
+        public bool CanSimulate => HasConfirmedMaximum && !NeedsReview &&
+            !Excluded && (!IsWeekly || IsConducted) &&
+            Item.MaxScore > 0m && Item.MaxScore <= AssessmentScoringRules.MaximumPoints;
 
-        public string ItemLabel { get; set; } = "";
-        public decimal MaxScore { get; set; }
+        public bool IsWhatIfValid => !WhatIfNetScore.HasValue ||
+            (CanSimulate && WhatIfNetScore.Value >= 0m &&
+             WhatIfNetScore.Value <= Item.MaxScore &&
+             decimal.Round(WhatIfNetScore.Value, 2) == WhatIfNetScore.Value);
 
-        public decimal? ActualScore { get; set; }
-        public decimal? WhatIfScore { get; set; }
-
-        public bool HasActualScore => ActualScore.HasValue;
-    }
-
-    private sealed class ComponentSummary
-    {
-        public int OrderNo { get; set; }
-        public string Name { get; set; } = "";
-        public decimal WeightPercent { get; set; }
-        public decimal? CurrentPercent { get; set; }  // null = no scores yet
-        public decimal Contribution { get; set; }     // weight * percent, or 0 if null
+        public bool IsWeekly => Rule.ComponentType == ComponentType.Activity;
+        public bool IsConducted => IsWeekly && WeeklyActivityRules.IsConducted(Item.WeeklyStatus);
+        public bool Excluded => IsWeekly && WeeklyActivityRules.IsExcluded(Item.WeeklyStatus);
     }
 }

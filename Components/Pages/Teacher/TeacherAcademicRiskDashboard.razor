@@ -1,0 +1,478 @@
+@page "/teacher/classofferings/{Id:int}/academic-risk"
+@rendermode InteractiveServer
+
+@using System.Globalization
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthState
+@inject ILogger<TeacherAcademicRiskDashboard> Logger
+
+<PageTitle>Academic Risk and Residency | STRIDE</PageTitle>
+
+<style>
+    .ar-dashboard { --ar-navy: #163b5d; --ar-red: #9d3039; --ar-amber: #a16413; }
+    .ar-dashboard .ar-card { background: #fff; border: 1px solid #dee4eb; border-radius: .8rem; overflow: hidden; }
+    .ar-dashboard .ar-kpi { padding: 1rem; height: 100%; }
+    .ar-dashboard .ar-value { font-size: 2rem; line-height: 1.15; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .ar-dashboard .ar-priority { color: #8d252d; background: #fff0f0; }
+    .ar-dashboard .ar-monitor { color: #80510b; background: #fff4d9; }
+    .ar-dashboard .ar-data { color: #415971; background: #eef3f8; }
+    .ar-dashboard .ar-normal { color: #16633c; background: #e8f5ed; }
+    .ar-dashboard .ar-chip { display: inline-block; padding: .27rem .55rem; border-radius: .4rem; font-size: .8rem; font-weight: 650; }
+    .ar-dashboard .ar-bar { display: flex; border-radius: .5rem; overflow: hidden; height: 1rem; background: #eef2f6; }
+    .ar-dashboard .ar-bar > span { height: 100%; }
+    .ar-dashboard .ar-red-fill { background: #b84951; }
+    .ar-dashboard .ar-amber-fill { background: #d8a54b; }
+    .ar-dashboard .ar-data-fill { background: #91a7bd; }
+    .ar-dashboard .ar-green-fill { background: #46966b; }
+    .ar-dashboard .ar-legend { display: inline-block; width: .65rem; height: .65rem; border-radius: 2px; margin-right: .35rem; }
+    .ar-dashboard .ar-table th { background: #f3f6fa; color: #41566d; font-size: .8rem; font-weight: 700; white-space: nowrap; padding: .8rem .7rem; }
+    .ar-dashboard .ar-table td { padding: .8rem .7rem; vertical-align: top; font-size: .9rem; }
+    .ar-dashboard .ar-numbers { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .ar-dashboard .ar-table details summary { color: #164b7a; cursor: pointer; }
+    .ar-dashboard .ar-muted { color: #5b6b7c; }
+    .ar-dashboard .ar-note { font-size: .83rem; }
+    .ar-dashboard .ar-table { min-width: 1350px; }
+</style>
+
+<div class="ar-dashboard">
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+        <div>
+            <a href="/teacher/classofferings" class="small text-decoration-none">← My Class Offerings</a>
+            <h3 class="mt-2 mb-1">Academic Risk and Residency</h3>
+            @if (data is not null)
+            {
+                <div><strong>@data.Offering.SubjectCode</strong> — @data.Offering.SubjectTitle</div>
+                <div class="ar-muted small">@data.Offering.CourseYearSection · @data.Offering.Term / @data.Offering.SchoolYear</div>
+            }
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a class="btn btn-outline-secondary btn-sm" href="@($"/teacher/classofferings/{Id}/attendance")">Attendance</a>
+            <a class="btn btn-outline-secondary btn-sm" href="@($"/teacher/classofferings/{Id}/assessments")">Assessments</a>
+            <button class="btn btn-outline-primary btn-sm" type="button" @onclick="RefreshAsync" disabled="@loading">Refresh</button>
+        </div>
+    </div>
+
+    @if (loading)
+    {
+        <p role="status">Loading class risk indicators...</p>
+    }
+    else if (!string.IsNullOrWhiteSpace(error))
+    {
+        <div class="alert alert-warning" role="alert">@error</div>
+    }
+    else if (data is not null)
+    {
+        var total = data.Students.Count;
+        var priority = Count(AcademicRiskLevel.Priority);
+        var monitor = Count(AcademicRiskLevel.Monitor);
+        var needsData = Count(AcademicRiskLevel.NeedsData);
+        var normal = Count(AcademicRiskLevel.NoCurrentSignal);
+        var missingResidency = data.Students.Count(r => r.Residency == ResidencyAlert.Unverified);
+        var residencyNear = data.Students.Count(r => r.Residency is ResidencyAlert.Approaching or ResidencyAlert.NearDeadline);
+        var residencyReached = data.Students.Count(r => r.Residency is ResidencyAlert.DeadlineReached or ResidencyAlert.PastDeadline);
+        var residencyWithin = data.Students.Count(r => r.Residency == ResidencyAlert.WithinRecordedLimit);
+        var submitted = data.Students.Count(r => r.ProfileStatus == "Submitted");
+        var missingProfiles = data.Students.Count(r => r.ProfileStatus == "Not submitted");
+        var linkIssues = total - submitted - missingProfiles;
+        var rows = FilteredRows();
+        <div class="row g-2 mb-3">
+            @foreach (var level in new[] { AcademicRiskLevel.Priority, AcademicRiskLevel.Monitor, AcademicRiskLevel.NeedsData, AcademicRiskLevel.NoCurrentSignal })
+            {
+                <div class="col-6 col-lg-3" @key="level">
+                    <div class="ar-card ar-kpi @RiskTone(level)">
+                        <div class="small fw-semibold">@AcademicRiskRules.RiskLabel(level)</div>
+                        <div class="ar-value">@Count(level)</div>
+                        <div class="small">of @total students</div>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <div class="row g-3 mb-3">
+            <div class="col-lg-4">
+                <section class="ar-card p-3 h-100">
+                    <div class="fw-semibold mb-2">Class risk distribution</div>
+                    <div class="ar-bar" role="img" aria-label="@($"{priority} priority, {monitor} monitor, {needsData} needs data, {normal} no current signal")">
+                        <span class="ar-red-fill" style="@Width(priority, total)"></span>
+                        <span class="ar-amber-fill" style="@Width(monitor, total)"></span>
+                        <span class="ar-data-fill" style="@Width(needsData, total)"></span>
+                        <span class="ar-green-fill" style="@Width(normal, total)"></span>
+                    </div>
+                    <div class="d-flex flex-wrap gap-3 small mt-3">
+                        <span><i class="ar-legend ar-red-fill"></i>Priority @priority</span>
+                        <span><i class="ar-legend ar-amber-fill"></i>Monitor @monitor</span>
+                        <span><i class="ar-legend ar-data-fill"></i>Needs data @needsData</span>
+                        <span><i class="ar-legend ar-green-fill"></i>No current signal @normal</span>
+                    </div>
+                    <div class="row mt-3 g-2 ar-note">
+                        <div class="col-6"><strong>@(data.Students.Count(r => r.Passing == false))</strong> below passing scale</div>
+                        <div class="col-6"><strong>@(data.Students.Count(r => r.Attendance?.Warning == true || r.Attendance?.DropReview == true))</strong> attendance alerts</div>
+                        <div class="col-6"><strong>@(data.Students.Count(r => r.OverdueUnencoded is > 0))</strong> past-due score records</div>
+                        <div class="col-6"><strong>@(data.Students.Count(r => r.Standing is null))</strong> without a usable standing</div>
+                    </div>
+                </section>
+            </div>
+
+            <div class="col-lg-4">
+                <section class="ar-card p-3 h-100">
+                    <div class="fw-semibold mb-2">Maximum residency monitoring</div>
+                    <div class="ar-bar" role="img" aria-label="@($"{residencyReached} reached or past deadline, {residencyNear} approaching, {missingResidency} unverified, {residencyWithin} within limit")">
+                        <span class="ar-red-fill" style="@Width(residencyReached, total)"></span>
+                        <span class="ar-amber-fill" style="@Width(residencyNear, total)"></span>
+                        <span class="ar-data-fill" style="@Width(missingResidency, total)"></span>
+                        <span class="ar-green-fill" style="@Width(residencyWithin, total)"></span>
+                    </div>
+                    <div class="d-flex flex-wrap gap-3 small mt-3">
+                        <span><i class="ar-legend ar-red-fill"></i>Reached / past @residencyReached</span>
+                        <span><i class="ar-legend ar-amber-fill"></i>Approaching @residencyNear</span>
+                        <span><i class="ar-legend ar-data-fill"></i>Unverified @missingResidency</span>
+                        <span><i class="ar-legend ar-green-fill"></i>Within limit @residencyWithin</span>
+                    </div>
+                    <p class="small ar-muted mt-3 mb-0">Uses individually verified registrar deadlines, not the student's identification number, section, or age. The 365-day warning and 90-day priority windows are advisory.</p>
+                </section>
+            </div>
+            <div class="col-lg-4">
+                <section class="ar-card p-3 h-100">
+                    <div class="fw-semibold mb-2">Student profile completion</div>
+                    <div class="ar-value mb-2">@submitted <span class="fs-6 ar-muted fw-normal">/ @total</span></div>
+                    <div class="ar-bar" role="img" aria-label="@($"{submitted} submitted, {missingProfiles} not submitted, {linkIssues} link issues")">
+                        <span class="ar-green-fill" style="@Width(submitted, total)"></span>
+                        <span class="ar-amber-fill" style="@Width(missingProfiles, total)"></span>
+                        <span class="ar-data-fill" style="@Width(linkIssues, total)"></span>
+                    </div>
+                    <div class="d-flex flex-wrap gap-3 small mt-3">
+                        <span><i class="ar-legend ar-green-fill"></i>Submitted @submitted</span>
+                        <span><i class="ar-legend ar-amber-fill"></i>Not submitted @missingProfiles</span>
+                        <span><i class="ar-legend ar-data-fill"></i>Link issues @linkIssues</span>
+                    </div>
+                    <p class="small ar-muted mt-3 mb-0">Profile details are student-reported. Missing profile information is a data gap, not evidence of academic failure.</p>
+                </section>
+            </div>
+        </div>
+
+        <section class="ar-card p-3 mb-3">
+            <div class="d-flex flex-wrap justify-content-between gap-2 mb-2">
+                <strong>Semester academic retention</strong>
+                <a href="https://www.tupcavite.edu.ph/static/pdf/tup_code.pdf#page=135" target="_blank" rel="noopener noreferrer" class="small">TUP Code of 2022, Arts. 274–279</a>
+            </div>
+            <div class="row g-2">
+                <div class="col-6 col-lg-3"><div class="ar-kpi ar-data rounded"><div class="small">Verified semester summaries</div><div class="ar-value">@(data.Students.Count(r => r.Retention.CurrentTerm is not null))</div></div></div>
+                <div class="col-6 col-lg-3"><div class="ar-kpi ar-monitor rounded"><div class="small">Confirmed warning during term</div><div class="ar-value">@(data.Students.Count(r => r.Retention.CurrentTerm?.StatusDuringTerm == VerifiedAcademicStatus.Warning))</div></div></div>
+                <div class="col-6 col-lg-3"><div class="ar-kpi ar-priority rounded"><div class="small">Confirmed probation during term</div><div class="ar-value">@(data.Students.Count(r => r.Retention.CurrentTerm?.StatusDuringTerm == VerifiedAcademicStatus.Probation))</div></div></div>
+                <div class="col-6 col-lg-3"><div class="ar-kpi ar-priority rounded"><div class="small">Probation / dismissal / policy review</div><div class="ar-value">@(data.Students.Count(r => r.Retention.CurrentTerm?.Review.Level is RetentionReviewLevel.ProbationReview or RetentionReviewLevel.DismissalReview or RetentionReviewLevel.PolicyClarification))</div></div></div>
+            </div>
+            @if (data.RetentionPolicy.IsValid)
+            {
+                <p class="small ar-muted mt-2 mb-0">Advisory unit thresholds: warning up to @data.RetentionPolicy.WarningMax; probation review above warning through @data.RetentionPolicy.ProbationMax; dismissal review at @data.RetentionPolicy.DismissalMin or more. Unaddressed totals require human review. @(data.RetentionPolicy.Reference).</p>
+            }
+            else
+            {
+                <div class="alert alert-warning mt-2 mb-0">Retention policy settings need correction; no automatic classification.</div>
+            }
+            <p class="small ar-muted mb-0 mt-1">Only verified final term totals are counted. A provisional failing grade in this class is not a failed subject or a final failed unit. No status is assigned automatically.</p>
+        </section>
+
+        <div class="ar-card mb-3">
+            <div class="p-3 border-bottom">
+                <div class="row g-2 align-items-end">
+                    <div class="col-lg-4">
+                        <label for="ar-search" class="form-label small fw-semibold">Find student</label>
+                        <input id="ar-search" class="form-control" placeholder="Name or student number" @bind="search" @bind:event="oninput" />
+                    </div>
+                    <div class="col-lg-3">
+                        <label for="ar-level" class="form-label small fw-semibold">Risk level</label>
+                        <select id="ar-level" class="form-select" @bind="filter">
+                            <option value="all">All students</option>
+                            <option value="Priority">Priority review</option>
+                            <option value="Monitor">Monitor / follow up</option>
+                            <option value="NeedsData">Needs data</option>
+                            <option value="NoCurrentSignal">No current signal</option>
+                        </select>
+                    </div>
+                    <div class="col-lg-3">
+                        <label for="ar-residency" class="form-label small fw-semibold">Residency</label>
+                        <select id="ar-residency" class="form-select" @bind="residencyFilter">
+                            <option value="all">All residency statuses</option>
+                            <option value="warning">Approaching / reached</option>
+                            <option value="Unverified">Needs verification</option>
+                            <option value="WithinRecordedLimit">Within limit</option>
+                        </select>
+                    </div>
+                    <div class="col-lg-2">
+                        <label for="ar-retention" class="form-label small fw-semibold">Retention</label>
+                        <select id="ar-retention" class="form-select" @bind="retentionFilter">
+                            <option value="all">All statuses</option>
+                            <option value="missing">No verified term</option>
+                            <option value="Warning">Confirmed warning</option>
+                            <option value="Probation">Confirmed probation</option>
+                            <option value="review">Priority policy review</option>
+                        </select>
+                    </div>
+                    <div class="col-lg-2">
+                        <label for="ar-profile" class="form-label small fw-semibold">Profile</label>
+                        <select id="ar-profile" class="form-select" @bind="profileFilter">
+                            <option value="all">All statuses</option>
+                            <option value="Submitted">Submitted</option>
+                            <option value="Not submitted">Not submitted</option>
+                            <option value="link">Link issues</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="d-flex justify-content-between flex-wrap gap-2 mt-2 small ar-muted">
+                    <span>Showing @rows.Count of @total students · Priority first</span>
+                    <span>Updated @(data.AsOf.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd hh:mm tt")) PH</span>
+                </div>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover ar-table mb-0 align-middle">
+                    <thead>
+                        <tr>
+                            <th scope="col">Student</th>
+                            <th scope="col">Provisional grade</th>
+                            <th scope="col">Attendance</th>
+                            <th scope="col">Pending scores</th>
+                            <th scope="col">Residency</th>
+                            <th scope="col">Semester retention</th>
+                            <th scope="col">Academic risk &amp; action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in rows)
+                        {
+                            <tr @key="row.EnrollmentId">
+                                <td>
+                                    <strong>@row.StudentName</strong>
+                                    <div class="ar-muted small">@row.StudentNo</div>
+                                    <span class="ar-chip mt-2 @(row.ProfileStatus == "Submitted" ? "ar-normal" : "ar-data")">Profile: @row.ProfileStatus</span>
+                                    @if (row.Profile is { } profile)
+                                    {
+                                        <details class="small mt-1">
+                                            <summary>Student-reported details</summary>
+                                            <div class="mt-1">@profile.Program</div>
+                                            <div>@StudentAcademicProfileService.FormatLevel(profile.YearLevel) · @profile.EnrollmentStatus</div>
+                                            <div>First admission: @StudentAcademicProfileService.FormatSchoolYear(profile.FirstAdmissionYear), @profile.FirstAdmissionTerm</div>
+                                            <div>Reported term: @StudentAcademicProfileService.FormatSchoolYear(profile.CurrentSchoolYear), @profile.CurrentTerm</div>
+                                            <div class="ar-muted">Submitted @StudentAcademicProfileService.FormatPhilippineTime(profile.SubmittedAtUtc) PH</div>
+                                        </details>
+                                    }
+                                    else if (row.ProfileStatus == "Not submitted")
+                                    {
+                                        <div class="small ar-muted">Ask student to complete My Academic Profile.</div>
+                                    }
+                                </td>
+                                <td>
+                                    @if (row.Standing.HasValue)
+                                    {
+                                        <div class="fw-bold ar-numbers @(row.Passing == false ? "text-danger" : "")">@row.Standing.Value.ToString("0.##")% · @(row.GradeEquivalent ?? "—")</div>
+                                        <div class="small">@(row.Passing == true ? "Currently passing" : row.Passing == false ? "Below passing scale" : "Scale unavailable")</div>
+                                        <div class="small ar-muted">@row.AssessedWeight.ToString("0.##")% weight represented</div>
+                                    }
+                                    else
+                                    {
+                                        <span class="ar-muted">@row.GradeStatus</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (row.Attendance is { } a)
+                                    {
+                                        <span class="ar-chip @(a.DropReview ? "ar-priority" : a.Warning ? "ar-monitor" : "ar-data")">@a.Alert</span>
+                                        <div class="mt-1 ar-numbers">@a.Absent absent · @a.Late late</div>
+                                        <div class="small ar-muted">Current streak @a.ConsecutiveAbsences · longest @a.LongestConsecutiveAbsences</div>
+                                        @if (a.Unrecorded > 0) { <div class="small ar-muted">@a.Unrecorded unrecorded</div> }
+                                    }
+                                    else { <span class="ar-muted">@row.AttendanceStatus</span> }
+                                </td>
+                                <td>
+                                    @if (row.Pending.HasValue)
+                                    {
+                                        <div class="ar-numbers"><strong>@row.Pending</strong> awaiting score</div>
+                                        <div class="small @(row.OverdueUnencoded > 0 ? "text-danger" : "ar-muted")">@row.OverdueUnencoded past due</div>
+                                    }
+                                    else { <span class="ar-muted">Needs review / setup</span> }
+                                </td>
+                                <td>
+                                    <span class="ar-chip @ResidencyTone(row.Residency)">@AcademicRiskRules.ResidencyLabel(row.Residency)</span>
+                                    @if (row.LastEligibleDate is DateOnly deadline)
+                                    {
+                                        <div class="mt-1 small">@row.Program · @(row.MaximumYears)-year limit</div>
+                                        <div class="small ar-numbers">Last eligible: @deadline.ToString("yyyy-MM-dd")</div>
+                                        <div class="small fw-semibold">@DaysText(row.RemainingDays)</div>
+                                        <div class="ar-muted small">Verified @(row.VerifiedOn?.ToString("yyyy-MM-dd"))</div>
+                                    }
+                                </td>
+                                <td class="small">
+                                    @if (row.Retention.CurrentTerm is { } semester)
+                                    {
+                                        <div class="fw-semibold">During term: @AcademicRetentionRules.StatusLabel(semester.StatusDuringTerm)</div>
+                                        <div>Outcome: @AcademicRetentionRules.StatusLabel(semester.ConfirmedOutcome)</div>
+                                        <div class="ar-numbers">Enrolled: @AcademicRetentionRules.Units(semester.EnrolledUnits100) units</div>
+                                        @if (semester.FailedUnits100.HasValue)
+                                        {
+                                            <div class="ar-numbers"><strong>@semester.FailedSubjects</strong> failed subject(s) · <strong>@AcademicRetentionRules.Units(semester.FailedUnits100)</strong> failed units</div>
+                                        }
+                                        else { <div class="ar-muted">Final grades not verified</div> }
+                                        <div class="mt-1"><span class="ar-chip @RetentionTone(semester.Review.Level)">@AcademicRetentionRules.ReviewLabel(semester.Review.Level)</span></div>
+                                        <div class="ar-muted mt-1">@semester.Review.Reason</div>
+                                        <div class="ar-muted">Earlier warning: @semester.PriorWarning · probation: @semester.PriorProbation</div>
+                                        <div class="ar-muted">Verified @semester.VerifiedOn.ToString("yyyy-MM-dd")</div>
+                                    }
+                                    else { <div class="ar-muted">No verified term summary</div> }
+                                    @if (row.Retention.CurrentGradeSignal is { } currentGradeSignal)
+                                    {
+                                        <div class="text-danger mt-1">@currentGradeSignal</div>
+                                    }
+                                    @if (row.Retention.History.Count > 0)
+                                    {
+                                        <details class="mt-2">
+                                            <summary>Verified semester history (@row.Retention.History.Count)</summary>
+                                            @foreach (var termHistory in row.Retention.History)
+                                            {
+                                                <div class="border-top pt-1 mt-1">
+                                                    <strong>@AcademicRetentionRules.YearLabel(termHistory.SchoolYearStart) · @termHistory.Term</strong>
+                                                    <div>@(termHistory.FailedSubjects?.ToString() ?? "—") failed subjects · @AcademicRetentionRules.Units(termHistory.FailedUnits100) failed units</div>
+                                                    <div>During: @AcademicRetentionRules.StatusLabel(termHistory.StatusDuringTerm)</div>
+                                                    <div>Outcome: @AcademicRetentionRules.StatusLabel(termHistory.ConfirmedOutcome)</div>
+                                                </div>
+                                            }
+                                        </details>
+                                    }
+                                </td>
+                                <td>
+                                    <span class="ar-chip @RiskTone(row.Risk)">@AcademicRiskRules.RiskLabel(row.Risk)</span>
+                                    @if (row.Signals.Count > 0)
+                                    {
+                                        <ul class="small ps-3 mt-1 mb-1">
+                                            @foreach (var signal in row.Signals) { <li>@signal</li> }
+                                        </ul>
+                                    }
+                                    else if (row.Risk == AcademicRiskLevel.NoCurrentSignal)
+                                    {
+                                        <div class="small ar-muted mt-1">Continue routine monitoring.</div>
+                                    }
+                                    @if (row.DataGaps.Count > 0)
+                                    {
+                                        <details class="small mt-1">
+                                            <summary>@row.DataGaps.Count data gap(s)</summary>
+                                            <ul class="ps-3 mb-1">
+                                                @foreach (var gap in row.DataGaps) { <li>@gap</li> }
+                                            </ul>
+                                        </details>
+                                    }
+                                    @if (row.Risk == AcademicRiskLevel.Priority || row.Risk == AcademicRiskLevel.Monitor)
+                                    {
+                                        <div class="small fw-semibold mt-1">Review records and arrange consultation.</div>
+                                    }
+                                    <div class="mt-2"><a href="@($"/teacher/classofferings/{Id}/academic-risk/consultations/{row.EnrollmentId}")" class="btn btn-sm btn-outline-primary">Consultation log</a></div>
+                                    @if (row.Residency is ResidencyAlert.NearDeadline or ResidencyAlert.DeadlineReached or ResidencyAlert.PastDeadline)
+                                    {
+                                        <div class="small">Coordinate with the registrar or academic adviser.</div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (rows.Count == 0) { <div class="p-3 ar-muted">No students match the selected filters.</div> }
+            </div>
+        </div>
+
+        <div class="ar-card p-3 ar-note mb-3">
+            <strong>How to interpret the indicators</strong>
+            <ul class="ps-3 mt-2 mb-2">
+                <li>Priority: below the approved passing scale, attendance drop-review threshold reached, a verified residency deadline within 90 days / reached / passed, or a priority academic retention review.</li>
+                <li>Monitor: attendance warning, a past-due assessment without a recorded score, a verified residency deadline within 365 days, or a recorded warning / probation requiring follow-up.</li>
+                <li>Needs data: no higher signal, but incomplete or unverified records. Missing grades are not zeros; a missing score does not prove non-submission. Missing student profiles are information gaps.</li>
+                <li>Class standing is provisional, using recorded assessment evidence and approved weights. Attendance is monitored separately. Verified semester totals support a retention review; the application never assigns official academic standing, dismisses a student or changes enrollment. Self-reported profile data is never used to calculate residency limits or classify a student as failing.</li>
+            </ul>
+            <div class="ar-muted">@data.GradingStatus · @data.ConductedMeetings conducted meeting(s).
+                @if (data.AttendancePolicy is { } p)
+                {
+                    <span> Attendance policy: @p.Name (@p.Version).</span>
+                }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private TeacherAssessmentService.AcademicRiskPageData? data;
+    private bool loading = true;
+    private string? error;
+    private string search = "", filter = "all", residencyFilter = "all", profileFilter = "all", retentionFilter = "all";
+    private int generation;
+
+    protected override Task OnParametersSetAsync() => RefreshAsync();
+
+    private async Task RefreshAsync()
+    {
+        int current = ++generation, classId = Id;
+        loading = true; error = null; data = null;
+        try
+        {
+            var actor = (await AuthState.GetAuthenticationStateAsync()).User;
+            var result = await AssessmentService.GetAcademicRiskAsync(actor, classId);
+            if (current == generation) data = result;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (current == generation) error = "This class is not available to your account.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Academic risk dashboard could not be loaded for class {ClassId} ({Type})", classId, ex.GetType().Name);
+            if (current == generation) error = "Could not load academic risk indicators. Confirm the database upgrade, then refresh.";
+        }
+        finally { if (current == generation) loading = false; }
+    }
+
+    private int Count(AcademicRiskLevel level) => data?.Students.Count(r => r.Risk == level) ?? 0;
+
+    private List<TeacherAssessmentService.AcademicRiskRow> FilteredRows() =>
+        data?.Students.Where(r =>
+            (string.IsNullOrWhiteSpace(search) || r.StudentName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                r.StudentNo.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+            (filter == "all" || r.Risk.ToString() == filter) &&
+            (retentionFilter == "all" ||
+                (retentionFilter == "missing" && r.Retention.CurrentTerm is null) ||
+                (r.Retention.CurrentTerm is { } retentionTerm && retentionTerm.StatusDuringTerm.ToString() == retentionFilter) ||
+                (retentionFilter == "review" && r.Retention.CurrentTerm?.Review.Level is
+                    RetentionReviewLevel.ProbationReview or RetentionReviewLevel.DismissalReview or RetentionReviewLevel.PolicyClarification)) &&
+            (profileFilter == "all" || r.ProfileStatus == profileFilter ||
+                (profileFilter == "link" && (r.ProfileStatus == "Not linked" || r.ProfileStatus == "Identity needs review"))) &&
+            (residencyFilter == "all" || r.Residency.ToString() == residencyFilter ||
+                (residencyFilter == "warning" && (r.Residency is ResidencyAlert.Approaching or ResidencyAlert.NearDeadline or ResidencyAlert.DeadlineReached or ResidencyAlert.PastDeadline))))
+            .ToList() ?? new();
+
+    private static string Width(int value, int total) => "width:" +
+        (total == 0 ? 0m : 100m * value / total).ToString("0.######", CultureInfo.InvariantCulture) + "%";
+
+    private static string RiskTone(AcademicRiskLevel level) => level switch
+    {
+        AcademicRiskLevel.Priority => "ar-priority", AcademicRiskLevel.Monitor => "ar-monitor",
+        AcademicRiskLevel.NoCurrentSignal => "ar-normal", _ => "ar-data"
+    };
+    private static string RetentionTone(RetentionReviewLevel level) => level switch
+    {
+        RetentionReviewLevel.DismissalReview or RetentionReviewLevel.ProbationReview or RetentionReviewLevel.PolicyClarification => "ar-priority",
+        RetentionReviewLevel.WarningReview => "ar-monitor", _ => "ar-data"
+    };
+    private static string ResidencyTone(ResidencyAlert alert) => alert switch
+    {
+        ResidencyAlert.NearDeadline or ResidencyAlert.DeadlineReached or ResidencyAlert.PastDeadline => "ar-priority",
+        ResidencyAlert.Approaching => "ar-monitor", ResidencyAlert.WithinRecordedLimit => "ar-normal", _ => "ar-data"
+    };
+
+    private static string DaysText(int? days) => days switch
+    {
+        null => "—", 0 => "Last eligible date today", < 0 => $"{-days.Value} day(s) past deadline",
+        _ => $"{days.Value} day(s) remaining"
+    };
+}

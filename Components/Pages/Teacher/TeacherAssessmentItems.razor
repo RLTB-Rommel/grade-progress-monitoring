@@ -1,0 +1,852 @@
+@page "/teacher/classofferings/{ClassOfferingId:int}/assessments"
+@rendermode InteractiveServer
+@implements IDisposable
+
+@using System
+@using System.Collections.Generic
+@using System.Globalization
+@using System.Linq
+@using System.Threading.Tasks
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+
+@attribute [Authorize(Roles = "Teacher")]
+
+@inject GradeProgressMonitoring.Services.TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Configure Assessment Items | STRIDE</PageTitle>
+
+<h3>Configure Assessment Items</h3>
+
+<div class="d-flex gap-2 flex-wrap mb-3">
+    <a href="/teacher/classofferings" class="btn btn-outline-secondary">
+        My Class Offerings
+    </a>
+    <a href="@($"/teacher/classofferings/{ClassOfferingId}/configure")"
+       class="btn btn-outline-secondary">
+        Grading Configuration
+    </a>
+    <button type="button" class="btn btn-outline-secondary"
+            disabled="@(busy || loading)" @onclick="RefreshAsync">
+        Refresh
+    </button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(error))
+{
+    <div class="alert alert-danger" role="alert">@error</div>
+}
+@if (!string.IsNullOrWhiteSpace(success))
+{
+    <div class="alert alert-success" role="status">@success</div>
+    <TeacherClassBackupPrompt ClassId="@ClassOfferingId" />
+}
+
+@if (loading)
+{
+    <p>Loading assessment items...</p>
+}
+else if (data is null)
+{
+    <p class="text-muted">Assessment setup is unavailable.</p>
+}
+else
+{
+    <div class="mb-3">
+        <h5 class="mb-1">@data.Offering.SubjectCode — @data.Offering.SubjectTitle</h5>
+        <div>
+            @data.Offering.CourseYearSection · @data.Offering.ClassType ·
+            @data.Offering.Term / @data.Offering.SchoolYear
+        </div>
+        @if (data.HasActiveConfiguration)
+        {
+            <span class="badge bg-success mt-2">
+                Active revision @data.ActiveRevisionNumber — Locked
+            </span>
+        }
+    </div>
+
+    @if (!data.HasActiveConfiguration)
+    {
+        <div class="alert alert-warning">
+            Activate the independently approved grading configuration before configuring assessments.
+        </div>
+    }
+    else
+    {
+        <div class="alert alert-info">
+            Enter the actual total possible points for each assessment and save its maximum.
+            A placeholder is not a confirmed score. Open each confirmed assessment separately.
+            Use Encode Scores for confirmed, open assessments. You can correct saved scores; the original score and every correction are retained.
+            Legacy percentage-score entry remains paused.
+        </div>
+
+        @if (data.EnabledComponents.Any(c => c.ComponentType == ComponentType.Attendance))
+        {
+            <div class="alert alert-secondary">
+                <strong>Attendance:</strong> Attendance records are managed by the attendance module.
+                They are not opened as manually encoded quiz or examination scores on this page.
+            </div>
+        }
+
+        @if (ManualComponents.Count == 0)
+        {
+            <p class="text-muted">No manually configurable grading components are enabled.</p>
+        }
+        else
+        {
+            <div class="row g-2 mb-3">
+                <div class="col-md-4">
+                    <div class="card">
+                        <div class="card-body">
+                            <div class="text-muted">Assessment items</div>
+                            <h4 class="mb-0">@EligibleItems.Count</h4>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="card">
+                        <div class="card-body">
+                            <div class="text-muted">Maximum confirmed</div>
+                            <h4 class="mb-0">@(EligibleItems.Count(x => x.Saved.State.IsMaxScoreConfirmed))</h4>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="card">
+                        <div class="card-body">
+                            <div class="text-muted">Open for future encoding</div>
+                            <h4 class="mb-0">@(EligibleItems.Count(x => x.Saved.State.IsOpenForEncoding))</h4>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="mb-3" style="max-width:450px;">
+                <label class="form-label" for="assessment-component">Grading component</label>
+                <select id="assessment-component" class="form-select"
+                        value="@selectedComponent" disabled="@busy"
+                        @onchange="ChangeComponent">
+                    @foreach (var component in ManualComponents)
+                    {
+                        <option value="@((int)component.ComponentType)">
+                            @ComponentName(component.ComponentType) — @component.WeightPercent.ToString("0.##")%
+                        </option>
+                    }
+                </select>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <strong>@ComponentName((ComponentType)selectedComponent)</strong>
+                </div>
+
+                @if (IsActivitySelected)
+                {
+                    <div class="card-body border-bottom small">
+                        Record the actual activity title or choose why no activity was conducted.
+                        Unrecorded weeks do not appear in the student's weekly activity list.
+                        Suspended, holiday and other no-activity weeks have no grade.
+                        Save the week before confirming its maximum.
+                    </div>
+                }
+
+                @if (SelectedSummary is not null)
+                {
+                    <div class="card-body border-bottom small">
+                        <strong>Approved score entry method:</strong>
+                        @(SelectedSummary.EntryMode == AssessmentEntryMode.Rubric ? "Rubric-based" : "Direct raw score")
+                        @if (SelectedSummary.EntryMode == AssessmentEntryMode.Rubric)
+                        {
+                            <ul class="mb-1">
+                                @foreach (var criterion in SelectedSummary.RubricCriteria)
+                                {
+                                    <li>@criterion.Name — @criterion.MaximumPoints.ToString("0.##") points</li>
+                                }
+                            </ul>
+                            <strong>Rubric total: @SelectedSummary.RubricCriteria.Sum(c => c.MaximumPoints).ToString("0.##") points</strong>
+                        }
+                        @if (SelectedSummary.LateSubmission.IsEnabled)
+                        {
+                            <div class="mt-2">
+                                <strong>Late penalty:</strong>
+                                @(string.Join(" · ", SelectedSummary.LateSubmission.Days.Select((d, i) =>
+                                    $"Day {i + 1}: {d.DeductionPercent:0.##}%")))
+                                · Day @(SelectedSummary.LateSubmission.Days.Count + 1) onward: zero.
+                                Record each actual deadline before opening score encoding.
+                            </div>
+                        }
+                        <div class="mt-1 text-muted">Change these rules through a new independently approved grading revision.</div>
+                    </div>
+                }
+
+                @if (VisibleItems.Count == 0)
+                {
+                    <div class="card-body text-muted">
+                        No assessment items are available for this component.
+                    </div>
+                }
+                else
+                {
+                    <div class="table-responsive">
+                        <table class="table table-bordered align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Assessment</th>
+                                    @if (IsActivitySelected)
+                                    {
+                                        <th style="min-width:320px;">Weekly activity / status</th>
+                                    }
+                                    @if (ShowDeadlineColumn)
+                                    {
+                                        <th style="min-width:310px;">Submission deadline (Philippine time)</th>
+                                    }
+                                    <th style="min-width:130px;">Actual maximum</th>
+                                    <th style="min-width:140px;">Maximum status</th>
+                                    <th style="min-width:120px;">Encoding</th>
+                                    <th style="min-width:240px;">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in VisibleItems)
+                                {
+                                    var item = row.Saved;
+                                    <tr @key="item.ItemId">
+                                        <td>
+                                            <strong>@item.Label</strong>
+                                            @if (item.Period != AssessmentPeriod.None)
+                                            {
+                                                <div class="text-muted small">@item.Period</div>
+                                            }
+                                            @if (item.Restriction is not null)
+                                            {
+                                                <div class="text-muted small">@item.Restriction</div>
+                                            }
+                                            @if (item.HasEvidence)
+                                            {
+                                                <div class="text-warning small">Student records exist.</div>
+                                            }
+                                        </td>
+                                        @if (IsActivitySelected)
+                                        {
+                                            <td>
+                                                @if (item.CanRecordWeek)
+                                                {
+                                                    <select class="form-select form-select-sm mb-2"
+                                                            aria-label="@($"Status for {item.Label}")"
+                                                            @bind="row.WeekStatus" disabled="@busy">
+                                                        @if (item.State.WeeklyStatus == WeeklyActivityStatus.Unrecorded)
+                                                        {
+                                                            <option value="@WeeklyActivityStatus.Unrecorded">-- Not recorded --</option>
+                                                        }
+                                                        @foreach (var status in Enum.GetValues<WeeklyActivityStatus>()
+                                                            .Where(x => x != WeeklyActivityStatus.Unrecorded))
+                                                        {
+                                                            <option value="@status">@WeeklyActivityRules.DisplayName(status)</option>
+                                                        }
+                                                    </select>
+                                                    @if (WeeklyActivityRules.IsConducted(row.WeekStatus))
+                                                    {
+                                                        <input type="text" class="form-control form-control-sm mb-2"
+                                                               aria-label="@($"Activity title for {item.Label}")"
+                                                               placeholder="e.g., Three Phase Wye Connection"
+                                                               maxlength="150" @bind="row.ActivityTitle"
+                                                               @bind:event="oninput" disabled="@busy" />
+                                                    }
+                                                    @if (WeeklyActivityRules.IsDocumented(row.WeekStatus))
+                                                    {
+                                                        <input type="text" class="form-control form-control-sm mb-2"
+                                                               aria-label="@($"Remarks for {item.Label}")"
+                                                               placeholder="@(row.WeekStatus == WeeklyActivityStatus.OtherNoActivity ? "Reason required" : "Remarks (optional)")"
+                                                               maxlength="500" @bind="row.ActivityRemarks"
+                                                               @bind:event="oninput" disabled="@busy" />
+                                                        <button type="button" class="btn btn-sm btn-outline-primary"
+                                                                disabled="@(busy || !CanSaveWeek(row))"
+                                                                @onclick="() => SaveWeekAsync(row)">
+                                                            Save Week
+                                                        </button>
+                                                    }
+                                                    @if (HasUnsavedWeek(row))
+                                                    {
+                                                        <div class="small text-warning mt-1">Unsaved weekly details</div>
+                                                    }
+                                                }
+                                                <div class="small mt-2">
+                                                    <span class="badge @(WeeklyActivityRules.IsConducted(item.State.WeeklyStatus) ? "bg-success" : "bg-secondary")">
+                                                        @WeeklyActivityRules.DisplayName(item.State.WeeklyStatus)
+                                                    </span>
+                                                    @if (!string.IsNullOrWhiteSpace(item.State.ActivityTitle))
+                                                    {
+                                                        <div class="fw-semibold">@item.State.ActivityTitle</div>
+                                                    }
+                                                    @if (!string.IsNullOrWhiteSpace(item.State.ActivityRemarks))
+                                                    {
+                                                        <div class="text-muted">@item.State.ActivityRemarks</div>
+                                                    }
+                                                    @if (item.State.ActivityRecordedAtUtc.HasValue)
+                                                    {
+                                                        <div class="text-muted">@FormatTime(item.State.ActivityRecordedAtUtc)</div>
+                                                    }
+                                                    @if (!item.CanRecordWeek && item.HasEvidence)
+                                                    {
+                                                        <div class="text-warning">Changes require audited correction.</div>
+                                                    }
+                                                </div>
+                                            </td>
+                                        }
+                                        @if (ShowDeadlineColumn)
+                                        {
+                                            <td>
+                                                @if (item.CurrentDeadline is not null)
+                                                {
+                                                    <div class="small">
+                                                        Original: @FormatDeadline(item.DeadlineHistory[0].DeadlineUtc)
+                                                        <div class="fw-semibold">Effective: @FormatDeadline(item.CurrentDeadline.DeadlineUtc)</div>
+                                                    </div>
+                                                    @if (item.DeadlineHistory.Count > 1)
+                                                    {
+                                                        <details class="small mt-2">
+                                                            <summary>Extension history (@(item.DeadlineHistory.Count - 1))</summary>
+                                                            @foreach (var entry in item.DeadlineHistory.Skip(1))
+                                                            {
+                                                                <div class="border-top py-1">
+                                                                    @FormatDeadline(entry.DeadlineUtc) — @entry.Reason
+                                                                    <div class="text-muted">Recorded @FormatDeadline(entry.RecordedAtUtc)</div>
+                                                                </div>
+                                                            }
+                                                        </details>
+                                                    }
+                                                }
+                                                else if (item.LatePolicyEnabled)
+                                                {
+                                                    <span class="badge bg-warning text-dark">Deadline required</span>
+                                                }
+
+                                                @if (item.CanSetDeadline)
+                                                {
+                                                    <div class="mt-2">
+                                                        <label class="form-label small">@(item.CurrentDeadline is null ? "Original deadline" : "New later deadline")</label>
+                                                        <input type="datetime-local" class="form-control form-control-sm"
+                                                               value="@row.DeadlineText" disabled="@busy"
+                                                               @onchange="e => row.DeadlineText = e.Value?.ToString() ?? string.Empty" />
+                                                        <input type="text" class="form-control form-control-sm mt-2"
+                                                               placeholder="@(item.CurrentDeadline is null ? "Remarks (optional)" : "Extension justification (required)")"
+                                                               maxlength="1000" @bind="row.DeadlineReason"
+                                                               @bind:event="oninput" disabled="@busy" />
+                                                        <button type="button" class="btn btn-sm btn-outline-primary mt-2"
+                                                                disabled="@(busy || !CanSaveDeadline(row))"
+                                                                @onclick="() => SaveDeadlineAsync(row)">
+                                                            @(item.CurrentDeadline is null ? "Save Deadline" : "Extend Deadline")
+                                                        </button>
+                                                    </div>
+                                                }
+                                                else if (!item.LatePolicyEnabled && item.CurrentDeadline is not null)
+                                                {
+                                                    <small class="text-muted">Retained history; current policy has no late deduction.</small>
+                                                }
+                                            </td>
+                                        }
+                                        <td>
+                                            <input type="number" class="form-control"
+                                                   aria-label="@($"Actual maximum for {item.Label}")"
+                                                   min="0.01" max="@(global::GradeProgressMonitoring.Services.TeacherAssessmentService.MaximumSupportedScore)"
+                                                   step="0.01"
+                                                   placeholder="Enter total"
+                                                   readonly="@item.RubricMaximum.HasValue"
+                                                   disabled="@(busy || !item.CanConfirmMaximum || HasUnsavedWeek(row))"
+                                                   @bind="row.MaximumText" @bind:event="oninput" />
+                                            @if (item.RubricMaximum.HasValue)
+                                            {
+                                                <div class="small text-muted">Approved rubric total</div>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(row.MaximumText) && !TryMaximum(row, out _))
+                                            {
+                                                <div class="small text-danger mt-1">
+                                                    Enter a positive total with at most two decimal places.
+                                                </div>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (IsActivitySelected && WeeklyActivityRules.IsExcluded(item.State.WeeklyStatus))
+                                            {
+                                                <span class="badge bg-secondary">Not graded</span>
+                                            }
+                                            else if (item.State.IsMaxScoreConfirmed &&
+                                                     item.RubricMaximum.HasValue &&
+                                                     item.RubricMaximum.Value != item.State.MaxScore)
+                                            {
+                                                <span class="badge bg-warning text-dark">Reconfirm rubric total</span>
+                                                <div class="small text-muted">Previous maximum: @item.State.MaxScore.ToString("0.##")</div>
+                                            }
+                                            else if (item.State.IsMaxScoreConfirmed)
+                                            {
+                                                <span class="badge bg-success">Confirmed</span>
+                                                <div class="small text-muted">
+                                                    Saved: @item.State.MaxScore.ToString("0.##")
+                                                </div>
+                                                <div class="small text-muted">
+                                                    @FormatTime(item.State.ConfirmedAtUtc)
+                                                </div>
+                                            }
+                                            else
+                                            {
+                                                <span class="badge bg-warning text-dark">Unconfirmed</span>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (item.State.IsApproved || item.State.IsLocked)
+                                            {
+                                                <span class="badge bg-dark">Locked</span>
+                                            }
+                                            else if (item.State.IsOpenForEncoding)
+                                            {
+                                                <span class="badge bg-success">Open</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="badge bg-secondary">Closed</span>
+                                            }
+                                        </td>
+                                        <td>
+                                            <div class="d-flex gap-2 flex-wrap">
+                                                <button type="button"
+                                                        class="btn btn-sm btn-primary"
+                                                        disabled="@(busy || !CanSave(row))"
+                                                        @onclick="() => SaveMaximumAsync(row)">
+                                                    @(item.State.IsMaxScoreConfirmed ? "Reconfirm Maximum" : "Confirm Maximum")
+                                                </button>
+                                                @if (item.State.IsOpenForEncoding ||
+                                                     (item.HasEvidence && item.State.IsMaxScoreConfirmed && item.Restriction is null))
+                                                {
+                                                    <a class="btn btn-sm @(item.State.IsOpenForEncoding ? "btn-success" : "btn-outline-primary")"
+                                                       href="@($"/teacher/classofferings/{ClassOfferingId}/assessments/{item.ItemId}/encode")">
+                                                        @(item.State.IsOpenForEncoding ? "Encode Scores" : "View Scores")
+                                                    </a>
+                                                }
+                                                @if (item.State.IsOpenForEncoding)
+                                                {
+                                                    <button type="button"
+                                                            class="btn btn-sm btn-outline-secondary"
+                                                            disabled="@(busy || HasUnsavedWeek(row) || HasUnsavedDeadline(row))"
+                                                            @onclick="() => ChangeEncodingAsync(row, false)">
+                                                        Close Encoding
+                                                    </button>
+                                                }
+                                                else
+                                                {
+                                                    <button type="button"
+                                                            class="btn btn-sm btn-outline-success"
+                                                            disabled="@(busy || !item.CanOpen || HasUnsavedMaximum(row) || HasUnsavedWeek(row) || HasUnsavedDeadline(row))"
+                                                            @onclick="() => ChangeEncodingAsync(row, true)">
+                                                        Open Encoding
+                                                    </button>
+                                                }
+                                            </div>
+                                            @if (HasUnsavedMaximum(row) && item.State.IsMaxScoreConfirmed)
+                                            {
+                                                <div class="small text-muted mt-1">
+                                                    Save the changed maximum before opening encoding.
+                                                </div>
+                                            }
+                                            @if (item.HasEvidence && !item.State.IsMaxScoreConfirmed)
+                                            {
+                                                <div class="small text-danger mt-1">
+                                                    Existing records require audited review.
+                                                </div>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+
+            <p class="small text-muted mt-3">
+                Save each week and maximum individually. Refresh discards unsaved inputs.
+                Changing a week’s status or title before scores exist requires reconfirming its maximum.
+                A week with any student records cannot be changed here.
+                Confirmed maxima may be changed only before student records exist.
+                Reconfirming a changed maximum closes encoding. No grading weights or approved
+                calculation rules are modified here. Confirmation timestamps use Philippine time.
+            </p>
+        }
+    }
+}
+
+@code {
+    [Parameter] public int ClassOfferingId { get; set; }
+
+    private sealed class RowVm
+    {
+        public RowVm(global::GradeProgressMonitoring.Services.TeacherAssessmentService.AssessmentRow saved)
+        {
+            Saved = saved;
+            WeekStatus = saved.State.WeeklyStatus;
+            ActivityTitle = saved.State.ActivityTitle ?? "";
+            ActivityRemarks = saved.State.ActivityRemarks ?? "";
+            // Do not prefill the default 100 until it is explicitly confirmed.
+            MaximumText = saved.RubricMaximum.HasValue
+                ? saved.RubricMaximum.Value.ToString("0.##", CultureInfo.InvariantCulture)
+                : saved.State.IsMaxScoreConfirmed
+                    ? saved.State.MaxScore.ToString("0.##", CultureInfo.InvariantCulture)
+                    : "";
+        }
+
+        public global::GradeProgressMonitoring.Services.TeacherAssessmentService.AssessmentRow Saved { get; }
+        public string MaximumText { get; set; }
+        public WeeklyActivityStatus WeekStatus { get; set; }
+        public string ActivityTitle { get; set; }
+        public string ActivityRemarks { get; set; }
+        public string DeadlineText { get; set; } = "";
+        public string DeadlineReason { get; set; } = "";
+    }
+
+    private global::GradeProgressMonitoring.Services.TeacherAssessmentService.AssessmentPageData? data;
+    private List<RowVm> rows = new();
+    private int selectedComponent = -1;
+    private bool loading = true;
+    private bool busy;
+    private bool disposed;
+    private int loadVersion;
+    private string? error;
+    private string? success;
+
+    private List<global::GradeProgressMonitoring.Services.TeacherAssessmentService.ComponentSummary> ManualComponents =>
+        data?.EnabledComponents
+            .Where(c => c.ComponentType != ComponentType.Attendance)
+            .OrderBy(c => c.ComponentType).ToList() ?? new();
+
+    private bool IsActivitySelected => selectedComponent == (int)ComponentType.Activity;
+
+    private global::GradeProgressMonitoring.Services.TeacherAssessmentService.ComponentSummary? SelectedSummary =>
+        ManualComponents.FirstOrDefault(c => (int)c.ComponentType == selectedComponent);
+
+    private bool ShowDeadlineColumn => SelectedSummary?.LateSubmission.IsEnabled == true ||
+        VisibleItems.Any(r => r.Saved.DeadlineHistory.Count > 0);
+
+    private List<RowVm> EligibleItems => rows.Where(r =>
+        r.Saved.ComponentType != ComponentType.Attendance &&
+        r.Saved.Restriction is null).ToList();
+
+    private List<RowVm> VisibleItems => rows
+        .Where(r => (int)r.Saved.ComponentType == selectedComponent)
+        .OrderBy(r => r.Saved.OrderNo).ThenBy(r => r.Saved.ItemId).ToList();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        error = success = null;
+        selectedComponent = -1;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync(bool preserveOtherInputs = false, int? savedItemId = null)
+    {
+        int classId = ClassOfferingId;
+        int version = ++loadVersion;
+
+        // Preserve unsaved totals in other rows after saving one item, but
+        // never across an active revision change or explicit refresh.
+        var oldRevisionId = data?.ActiveRevisionId;
+        var oldRows = preserveOtherInputs
+            ? rows.ToDictionary(r => r.Saved.ItemId)
+            : new Dictionary<int, RowVm>();
+
+        loading = true;
+        data = null;
+        rows = new();
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            var loaded = await AssessmentService.LoadAsync(actor, classId);
+
+            if (disposed || loadVersion != version || ClassOfferingId != classId)
+                return;
+
+            data = loaded;
+            rows = loaded.Items.Select(item =>
+            {
+                var vm = new RowVm(item);
+                if (preserveOtherInputs && oldRevisionId == loaded.ActiveRevisionId &&
+                    item.ItemId != savedItemId && oldRows.TryGetValue(item.ItemId, out var previous) &&
+                    previous.Saved.State == item.State)
+                {
+                    if (item.CanConfirmMaximum)
+                        vm.MaximumText = previous.MaximumText;
+                    if (item.CanRecordWeek)
+                    {
+                        vm.WeekStatus = previous.WeekStatus;
+                        vm.ActivityTitle = previous.ActivityTitle;
+                        vm.ActivityRemarks = previous.ActivityRemarks;
+                    }
+                    if (item.CanSetDeadline)
+                    {
+                        vm.DeadlineText = previous.DeadlineText;
+                        vm.DeadlineReason = previous.DeadlineReason;
+                    }
+                }
+                return vm;
+            }).ToList();
+
+            var options = ManualComponents;
+            if (!options.Any(c => (int)c.ComponentType == selectedComponent))
+                selectedComponent = options.Count == 0 ? -1 : (int)options[0].ComponentType;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (!disposed && loadVersion == version)
+                error = ex.Message;
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!disposed && loadVersion == version)
+                error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherAssessmentItems")
+                .LogError(ex, "Unable to load assessments for class {ClassId}.", classId);
+            if (!disposed && loadVersion == version)
+                error = "Assessment items could not be loaded. Refresh and try again.";
+        }
+        finally
+        {
+            if (!disposed && loadVersion == version)
+                loading = false;
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (busy || loading || disposed)
+            return;
+
+        error = success = null;
+        await LoadAsync();
+    }
+
+    private void ChangeComponent(ChangeEventArgs args)
+    {
+        if (!busy && int.TryParse(args.Value?.ToString(), out var value) &&
+            ManualComponents.Any(c => (int)c.ComponentType == value))
+            selectedComponent = value;
+    }
+
+    private string ComponentName(ComponentType type) =>
+        data is null ? type.ToString() :
+            GradingTemplateService.GetComponentDisplayName(type, data.Offering.ClassType);
+
+    private static string FormatTime(DateTime? utc) =>
+        utc.HasValue
+            ? new DateTimeOffset(DateTime.SpecifyKind(utc.Value, DateTimeKind.Utc))
+                .ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd hh:mm tt", CultureInfo.InvariantCulture)
+            : "—";
+
+    private static bool TryMaximum(RowVm row, out decimal maximum) =>
+        decimal.TryParse(row.MaximumText, NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture, out maximum) &&
+        maximum > 0m && maximum <= global::GradeProgressMonitoring.Services.TeacherAssessmentService.MaximumSupportedScore &&
+        decimal.Round(maximum, 2) == maximum;
+
+    private static bool HasUnsavedMaximum(RowVm row)
+    {
+        if (!row.Saved.State.IsMaxScoreConfirmed)
+            return !string.IsNullOrWhiteSpace(row.MaximumText);
+
+        return !TryMaximum(row, out var value) || value != row.Saved.State.MaxScore;
+    }
+
+    private static string? Normalize(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string? SelectedTitle(RowVm row) =>
+        WeeklyActivityRules.IsConducted(row.WeekStatus) ? Normalize(row.ActivityTitle) : null;
+
+    private static bool HasUnsavedWeek(RowVm row) =>
+        row.Saved.ComponentType == ComponentType.Activity &&
+        (row.WeekStatus != row.Saved.State.WeeklyStatus ||
+         SelectedTitle(row) != Normalize(row.Saved.State.ActivityTitle) ||
+         Normalize(row.ActivityRemarks) != Normalize(row.Saved.State.ActivityRemarks));
+
+    private static bool CanSaveWeek(RowVm row)
+    {
+        if (!row.Saved.CanRecordWeek || !HasUnsavedWeek(row))
+            return false;
+
+        try
+        {
+            WeeklyActivityRules.Validate(row.WeekStatus, SelectedTitle(row), Normalize(row.ActivityRemarks));
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private async Task SaveWeekAsync(RowVm row)
+    {
+        if (busy || disposed || !CanSaveWeek(row))
+            return;
+
+        var status = row.WeekStatus;
+        var title = SelectedTitle(row);
+        var remarks = Normalize(row.ActivityRemarks);
+
+        await RunWriteAsync(row,
+            (actor, classId, revisionId, revisionTime, saved) =>
+                AssessmentService.RecordWeeklyActivityAsync(actor, classId, revisionId,
+                    revisionTime, saved.ItemId, saved.State, status, title, remarks),
+            $"{row.Saved.Label}: {WeeklyActivityRules.DisplayName(status)} saved.");
+    }
+
+    private static string FormatDeadline(DateTimeOffset value) =>
+        value.ToOffset(AssessmentScoringRules.PhilippineOffset)
+            .ToString("yyyy-MM-dd hh:mm tt", CultureInfo.InvariantCulture);
+
+    private static bool TryDeadline(RowVm row, out DateTimeOffset deadline)
+    {
+        deadline = default;
+        if (!DateTime.TryParseExact(row.DeadlineText,
+                new[] { "yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss" },
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
+            return false;
+        deadline = new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Unspecified),
+            AssessmentScoringRules.PhilippineOffset);
+        return true;
+    }
+
+    private static bool HasUnsavedDeadline(RowVm row) =>
+        row.Saved.CanSetDeadline &&
+        (!string.IsNullOrWhiteSpace(row.DeadlineText) || !string.IsNullOrWhiteSpace(row.DeadlineReason));
+
+    private static bool CanSaveDeadline(RowVm row) =>
+        row.Saved.CanSetDeadline && !HasUnsavedWeek(row) &&
+        TryDeadline(row, out var due) &&
+        (row.Saved.CurrentDeadline is null ||
+         (due > row.Saved.CurrentDeadline.DeadlineUtc &&
+          !string.IsNullOrWhiteSpace(row.DeadlineReason))) &&
+        row.DeadlineReason.Length <= 1000;
+
+    private async Task SaveDeadlineAsync(RowVm row)
+    {
+        if (busy || disposed || !CanSaveDeadline(row) || !TryDeadline(row, out var due))
+            return;
+        string reason = row.DeadlineReason;
+        await RunWriteAsync(row,
+            (actor, classId, revisionId, revisionTime, saved) =>
+                AssessmentService.RecordDeadlineAsync(actor, classId, revisionId,
+                    revisionTime, saved.ItemId, saved.State, due, reason),
+            $"{row.Saved.Label}: submission deadline saved. Encoding is closed.");
+    }
+
+    private static bool CanSave(RowVm row) =>
+        row.Saved.CanConfirmMaximum && !HasUnsavedWeek(row) && !HasUnsavedDeadline(row) &&
+        TryMaximum(row, out var maximum) &&
+        (!row.Saved.RubricMaximum.HasValue || maximum == row.Saved.RubricMaximum.Value) &&
+        (!row.Saved.State.IsMaxScoreConfirmed || HasUnsavedMaximum(row) ||
+         !row.Saved.State.ConfirmedAtUtc.HasValue ||
+         string.IsNullOrWhiteSpace(row.Saved.State.ConfirmedByUserId));
+
+    private async Task SaveMaximumAsync(RowVm row)
+    {
+        if (busy || disposed || !CanSave(row) || !TryMaximum(row, out var maximum))
+            return;
+
+        await RunWriteAsync(row,
+            (actor, classId, revisionId, revisionTime, saved) =>
+                AssessmentService.ConfirmMaximumAsync(actor, classId, revisionId,
+                    revisionTime, saved.ItemId, saved.State, maximum),
+            $"{row.Saved.Label}: maximum confirmed as {maximum:0.##}. Encoding is closed.");
+    }
+
+    private async Task ChangeEncodingAsync(RowVm row, bool open)
+    {
+        if (busy || disposed || HasUnsavedWeek(row) || HasUnsavedDeadline(row) ||
+            (open && (!row.Saved.CanOpen || HasUnsavedMaximum(row))) ||
+            (!open && !row.Saved.CanClose))
+            return;
+
+        await RunWriteAsync(row,
+            (actor, classId, revisionId, revisionTime, saved) =>
+                AssessmentService.SetEncodingStateAsync(actor, classId, revisionId,
+                    revisionTime, saved.ItemId, saved.State, open),
+            $"{row.Saved.Label}: encoding {(open ? "opened for the future Version 2 score workflow" : "closed")}.");
+    }
+
+    private async Task RunWriteAsync(
+        RowVm row,
+        Func<System.Security.Claims.ClaimsPrincipal, int, int, DateTime?,
+            global::GradeProgressMonitoring.Services.TeacherAssessmentService.AssessmentRow, Task> operation,
+        string message)
+    {
+        if (busy || disposed || loading || data?.ActiveRevisionId is null ||
+            !rows.Contains(row))
+            return;
+
+        var classId = ClassOfferingId;
+        var activeId = data.ActiveRevisionId.Value;
+        var activeTime = data.ActiveRevisionUpdatedAtUtc;
+        var version = loadVersion;
+        busy = true;
+        error = success = null;
+
+        bool IsCurrent() => !disposed && loadVersion == version && ClassOfferingId == classId;
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+
+            if (!IsCurrent())
+                return;
+
+            await operation(actor, classId, activeId, activeTime, row.Saved);
+
+            if (IsCurrent())
+            {
+                success = message;
+                await LoadAsync(preserveOtherInputs: true, savedItemId: row.Saved.ItemId);
+            }
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (IsCurrent())
+            {
+                data = null;
+                rows.Clear();
+                error = ex.Message;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (IsCurrent())
+                error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("TeacherAssessmentItems")
+                .LogError(ex, "Unable to update item {ItemId} for class {ClassId}.",
+                    row.Saved.ItemId, classId);
+            if (IsCurrent())
+                error = "The write could not be confirmed. Refresh before trying again.";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        ++loadVersion;
+    }
+}

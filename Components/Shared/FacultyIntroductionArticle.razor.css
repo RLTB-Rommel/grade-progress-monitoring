@@ -1,0 +1,67 @@
+.intro-article {
+    max-width: 960px;
+    margin: 0 auto 2rem;
+    padding: clamp(1.25rem, 4vw, 3rem);
+    background: #fff;
+    border: 1px solid #dbe3ea;
+    border-radius: 14px;
+    box-shadow: 0 8px 28px rgba(16, 45, 86, .06);
+    color: #243247;
+    overflow-wrap: anywhere;
+}
+.intro-article-heading {
+    border-bottom: 1px solid #dce5ee;
+    padding-bottom: 1.35rem;
+    margin-bottom: 1.65rem;
+}
+.intro-course {
+    color: #246797;
+    font-size: .9rem;
+    letter-spacing: .035em;
+    margin: 0 0 .7rem;
+}
+.intro-article-heading h1 {
+    color: #143254;
+    font-size: clamp(1.7rem, 3.8vw, 2.5rem);
+    line-height: 1.18;
+    font-weight: 500;
+    margin: 0 0 1rem;
+}
+.intro-byline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .4rem 1rem;
+    color: #4f6478;
+    font-size: .95rem;
+}
+.intro-byline strong { color: #143254; font-weight: 600; }
+.intro-paragraph {
+    font-size: 1.06rem;
+    line-height: 1.82;
+    margin: 0 0 1.2rem;
+    color: #283744;
+    white-space: pre-wrap;
+}
+.intro-photo {
+    max-width: 760px;
+    margin: 1.7rem auto 1.85rem;
+    text-align: center;
+}
+.intro-photo img {
+    display: block;
+    max-width: 100%;
+    max-height: 650px;
+    width: auto;
+    height: auto;
+    margin: 0 auto;
+    border-radius: 10px;
+    object-fit: contain;
+}
+.intro-photo figcaption {
+    margin-top: .7rem;
+    color: #526578;
+    font-size: .92rem;
+    line-height: 1.5;
+}
+.intro-empty { color: #526578; }

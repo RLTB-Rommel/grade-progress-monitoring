@@ -1,0 +1,285 @@
+@page "/teacher/ifar"
+@rendermode InteractiveServer
+@using System.Globalization
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.JSInterop
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@attribute [Authorize(Roles = "Teacher")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject Microsoft.Extensions.Logging.ILogger<TeacherMonthlyIfar> Logger
+
+<PageTitle>Monthly IFAR | STRIDE</PageTitle>
+<h3>Monthly Faculty Accomplishment Report (IFAR)</h3>
+<div class="card mb-3">
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-4">
+                <label class="form-label" for="ifar-month">Month</label>
+                <select id="ifar-month" class="form-select" @bind="month" disabled="@busy">
+                    @for (int i = 1; i <= 12; i++)
+                    {
+                        <option value="@i">@CultureInfo.GetCultureInfo("en-PH").DateTimeFormat.GetMonthName(i)</option>
+                    }
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label" for="ifar-year">Year</label>
+                <input id="ifar-year" type="number" min="2000" max="2099" class="form-control" @bind="year" disabled="@busy" />
+            </div>
+            <div class="col-md-5">
+                <button class="btn btn-primary" disabled="@busy" @onclick="LoadAsync">Load Monthly Accomplishments</button>
+            </div>
+        </div>
+    </div>
+</div>
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(error ? "alert-danger" : "alert-info")" role="status">@message</div>
+}
+@if (data is not null)
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <h5>@(new DateTime(data.Year,data.Month,1).ToString("MMMM yyyy"))</h5>
+            <div><strong>@data.InstructorName</strong> — @data.Department, @data.College</div>
+            <div class="row g-2 mt-2">
+                <div class="col-md-6">
+                    <label class="form-label" for="ifar-term">Semester and school year</label>
+                    @if (scopes.Count > 0)
+                    {
+                        <select id="ifar-term" class="form-select" @bind="scopeIndex" @bind:after="ChooseScope" disabled="@busy">
+                            <option value="-1">Select semester and school year</option>
+                            @for (int i = 0; i < scopes.Count; i++)
+                            {
+                                <option value="@i">@scopes[i].Term / @scopes[i].SchoolYear</option>
+                            }
+                        </select>
+                    }
+                    else
+                    {
+                        <p class="text-muted">No conducted classes this month. Enter the semester and year for a manual-only report.</p>
+                        <input id="ifar-term" class="form-control mb-2" placeholder="Semester" @bind="manualTerm" maxlength="80" disabled="@busy" />
+                        <input class="form-control" aria-label="School year" placeholder="School year" @bind="manualYear" maxlength="30" disabled="@busy" />
+                    }
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="ifar-position">Faculty position</label>
+                    <input id="ifar-position" class="form-control" @bind="position" @bind:event="oninput" maxlength="150" placeholder="Enter your official position" disabled="@busy" />
+                    <div class="d-flex flex-wrap gap-2 mt-2 align-items-center">
+                        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="SavePositionAsync"
+                                disabled="@(busy || string.IsNullOrWhiteSpace(position) || string.Equals(position.Trim(), data.FacultyPosition, StringComparison.Ordinal))">Save as Profile Position</button>
+                        <a href="/teacher/faculty-profile" class="small">My Faculty Profile</a>
+                    </div>
+                    <div class="small text-muted mt-1">Your saved position is filled automatically. Unsaved edits apply only to this Word report.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    @if (scopeIndex >= 0 || scopes.Count == 0)
+    {
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Conducted classes (@draft.Count)</div>
+            <div class="card-body">
+                <p class="small text-muted">Only conducted meetings are included. Edit the report text here for this download, or use Attendance to save the topic and class mode permanently. Missing details are flagged, not assumed.</p>
+                @if (draft.Count == 0)
+                {
+                    <p class="text-muted mb-0">No recorded conducted meetings.</p>
+                }
+                else
+                {
+                    <div class="table-responsive">
+                        <table class="table table-bordered align-middle">
+                            <thead class="table-light"><tr><th>Date / time (PH)</th><th>Subject / section</th><th>Class mode</th><th>Accomplishment</th></tr></thead>
+                            <tbody>
+                            @foreach (var item in draft)
+                            {
+                                <tr @key="item.Row.MeetingId">
+                                    <td>@item.Row.Date.ToString("yyyy-MM-dd")<div class="small">@item.Row.Start.ToString("h:mm tt") – @item.Row.End.ToString("h:mm tt")</div></td>
+                                    <td><strong>@item.Row.SubjectCode</strong><div>@item.Row.SubjectTitle</div><div class="small">@item.Row.Section</div></td>
+                                    <td>@ModeLabel(item.Row.Mode)<div><a class="small" href="@($"/teacher/classofferings/{item.Row.ClassId}/attendance")">Attendance</a></div></td>
+                                    <td style="min-width: 16rem;"><textarea class="form-control" rows="2" maxlength="1000" @bind="item.Accomplishment" @bind:event="oninput" disabled="@busy" placeholder="Describe actual activity"></textarea></td>
+                                </tr>
+                            }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Other actual accomplishments (optional)</div>
+            <div class="card-body">
+                <p class="small text-muted">Add tasks not captured in class attendance. These rows are for the Word report only; no grades or attendance records are changed.</p>
+                <div class="row g-2">
+                    <div class="col-md-3"><label class="form-label">Date</label><input aria-label="Task date" type="date" class="form-control" @bind="extraDate" disabled="@busy" /></div>
+                    <div class="col-md-2"><label class="form-label">From</label><input aria-label="Task start time" type="time" class="form-control" @bind="extraStart" disabled="@busy" /></div>
+                    <div class="col-md-2"><label class="form-label">To</label><input aria-label="Task end time" type="time" class="form-control" @bind="extraEnd" disabled="@busy" /></div>
+                    <div class="col-md-5"><label class="form-label">Subject / task</label><input aria-label="Subject or task" class="form-control" maxlength="200" @bind="extraSubject" disabled="@busy" /></div>
+                    <div class="col-md-9"><label class="form-label">Accomplishment</label><input aria-label="Accomplishment" class="form-control" maxlength="1000" @bind="extraText" disabled="@busy" /></div>
+                    <div class="col-md-3 d-flex align-items-end"><button class="btn btn-outline-primary" disabled="@busy" @onclick="AddExtra">Add Task</button></div>
+                </div>
+                @foreach (var item in extras.ToArray())
+                {
+                    <div class="border-top mt-2 pt-2 d-flex justify-content-between gap-2" @key="item">
+                        <span>@item.Date.ToString("yyyy-MM-dd") · @item.Start.ToString("h:mm tt") – @item.End.ToString("h:mm tt") · @item.Subject — @item.Accomplishment</span>
+                        <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="() => extras.Remove(item)">Remove</button>
+                    </div>
+                }
+            </div>
+        </div>
+        <div class="form-check mb-3">
+            <input id="ifar-evidence" type="checkbox" class="form-check-input" @bind="evidence" disabled="@busy" />
+            <label for="ifar-evidence" class="form-check-label">Include editable photo-evidence placeholders</label>
+        </div>
+        @if (data.DevelopmentCompletions.Count > 0)
+        {
+            <div class="card mb-3"><div class="card-body">
+                <div class="form-check"><input id="ifar-training" type="checkbox" class="form-check-input" @bind="includeDevelopment" disabled="@busy" />
+                <label for="ifar-training" class="form-check-label">Include completed professional development (@data.DevelopmentCompletions.Count)</label></div>
+                <p class="small text-muted">Faculty-reported completion dates; actual times must be supplied in Word. Include only if reportable.</p>
+                <ul class="small mb-0">@foreach(var training in data.DevelopmentCompletions){<li>@training.Date.ToString("yyyy-MM-dd") — @training.Activity (@training.Provider)</li>}</ul>
+            </div></div>
+        }
+        <button class="btn btn-success" disabled="@(busy || (draft.Count == 0 && extras.Count == 0 && !(includeDevelopment && data.DevelopmentCompletions.Count > 0)))" @onclick="DownloadAsync">Generate Monthly IFAR (Word)</button>
+        <p class="text-muted small mt-2">Review the generated document, complete any missing fields, insert actual photos and sign before submission. Reloading the month or changing semester resets the report-only edits.</p>
+    }
+}
+
+@code {
+    private int year = DateTime.UtcNow.AddHours(8).Year, month = DateTime.UtcNow.AddHours(8).Month;
+    private TeacherAssessmentService.IfarMonthData? data;
+    private List<ReportScope> scopes = new();
+    private List<DraftRow> draft = new();
+    private List<IfarDocument.Row> extras = new();
+    private int scopeIndex = -1;
+    private string position = "", manualTerm = "", manualYear = "", extraSubject = "", extraText = "";
+    private DateOnly extraDate;
+    private TimeOnly extraStart = new(8, 0), extraEnd = new(9, 0);
+    private bool evidence = true, busy, error, includeDevelopment;
+    private string? message;
+    private sealed record ReportScope(string Term, string SchoolYear);
+    private sealed class DraftRow
+    {
+        public TeacherAssessmentService.IfarMeetingRow Row { get; init; } = null!;
+        public string Accomplishment { get; set; } = "";
+    }
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private async Task LoadAsync()
+    {
+        if (busy) return;
+        busy = true; error = false; message = null;
+        data = null; scopes.Clear(); draft.Clear(); extras.Clear(); scopeIndex = -1; includeDevelopment = false;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            data = await AssessmentService.GetMonthlyIfarAsync(actor, year, month);
+            position = data.FacultyPosition ?? "";
+            scopes = data.Meetings.Select(r => new ReportScope(r.Term, r.SchoolYear)).Distinct().OrderBy(s => s.SchoolYear).ThenBy(s => s.Term).ToList();
+            scopeIndex = scopes.Count == 1 ? 0 : -1;
+            ChooseScope();
+            extraDate = new DateOnly(data.Year, data.Month, 1);
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+    private async Task SavePositionAsync()
+    {
+        var previous = data;
+        if (previous is null || busy) return;
+        busy = true; error = false; message = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            var saved = await AssessmentService.SaveFacultyPositionAsync(actor, position, previous.FacultyPosition);
+            data = previous with { FacultyPosition = saved.FacultyPosition };
+            position = saved.FacultyPosition ?? "";
+            message = "Faculty position saved to your profile.";
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+    private void ChooseScope()
+    {
+        draft.Clear(); extras.Clear();
+        if (data is null || scopeIndex < 0 || scopeIndex >= scopes.Count) return;
+        var s = scopes[scopeIndex];
+        draft = data.Meetings.Where(r => r.Term == s.Term && r.SchoolYear == s.SchoolYear)
+            .Select(r => new DraftRow { Row = r, Accomplishment = r.Accomplishment ?? "" }).ToList();
+    }
+    private static string ModeLabel(FacultyMeetingMode? mode) => mode switch
+    {
+        FacultyMeetingMode.FaceToFace => "Face-to-face class",
+        FacultyMeetingMode.Online => "Online class",
+        _ => "[NEEDS INPUT: class mode]"
+    };
+    private void AddExtra()
+    {
+        if (data is null || busy) return;
+        if (extraDate.Year != data.Year || extraDate.Month != data.Month || extraStart >= extraEnd ||
+            string.IsNullOrWhiteSpace(extraSubject) || string.IsNullOrWhiteSpace(extraText) || extras.Count >= 100)
+        {
+            error = true; message = "Enter an actual task within the selected month, valid times, subject and accomplishment (maximum 100 tasks)."; return;
+        }
+        if (extraDate.ToDateTime(extraStart) > DateTime.UtcNow.AddHours(8))
+        {
+            error = true; message = "A future task cannot be recorded as an accomplishment."; return;
+        }
+        var task = new IfarDocument.Row(extraDate, extraStart, extraEnd, extraSubject.Trim(), extraText.Trim());
+        if (extras.Contains(task)) { error = true; message = "This task was already added."; return; }
+        extras.Add(task);
+        extraSubject = extraText = ""; message = null; error = false;
+    }
+    private async Task DownloadAsync()
+    {
+        if (data is null || busy || (scopes.Count > 0 && scopeIndex < 0)) return;
+        busy = true; message = null; error = false;
+        try
+        {
+            if (year != data.Year || month != data.Month)
+                throw new InvalidOperationException("Load the newly selected month before exporting.");
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            var fresh = await AssessmentService.GetMonthlyIfarAsync(actor, data.Year, data.Month);
+            var s = scopeIndex >= 0 ? scopes[scopeIndex] : new ReportScope(manualTerm.Trim(), manualYear.Trim());
+            if (string.IsNullOrWhiteSpace(s.Term) || string.IsNullOrWhiteSpace(s.SchoolYear))
+                throw new InvalidOperationException("Enter the semester and school year.");
+            var live = fresh.Meetings.Where(r => r.Term == s.Term && r.SchoolYear == s.SchoolYear).ToArray();
+            if (!live.SequenceEqual(draft.Select(d => d.Row)) || (scopes.Count == 0 && fresh.Meetings.Count != 0))
+                throw new InvalidOperationException("Meeting data changed. Reload the month before exporting.");
+            if (includeDevelopment && !fresh.DevelopmentCompletions.SequenceEqual(data.DevelopmentCompletions))
+                throw new InvalidOperationException("Professional development records changed. Reload the month before exporting.");
+            var rows = draft.Select(d => new IfarDocument.Row(d.Row.Date, d.Row.Start, d.Row.End,
+                $"{d.Row.SubjectCode} — {d.Row.SubjectTitle}\n{d.Row.Section}",
+                $"{ModeLabel(d.Row.Mode)} — {(string.IsNullOrWhiteSpace(d.Accomplishment) ? "[NEEDS INPUT: accomplishment]" : d.Accomplishment.Trim())}"))
+                .Concat(extras)
+                .Concat(includeDevelopment ? fresh.DevelopmentCompletions.Select(t =>
+                    new IfarDocument.Row(t.Date, default, default, "Professional development",
+                        $"{t.Activity} — {t.Provider}; {t.CompletionNote}; Evidence: " +
+                        (string.IsNullOrWhiteSpace(t.EvidenceReference) ? "[NEEDS INPUT: evidence]" : t.EvidenceReference), true))
+                    : Enumerable.Empty<IfarDocument.Row>()).ToList();
+            // Use the latest saved profile unless the teacher deliberately edited this report's position.
+            var reportPosition = string.Equals(position, data.FacultyPosition ?? "", StringComparison.Ordinal)
+                ? fresh.FacultyPosition ?? "" : position;
+            var bytes = IfarDocument.Build(fresh.College, fresh.Department, fresh.InstructorName, reportPosition,
+                s.SchoolYear, s.Term, fresh.Year, fresh.Month, rows, evidence);
+            using var stream = new MemoryStream(bytes);
+            using var reference = new DotNetStreamReference(stream);
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/ifar-download.js");
+            await module.InvokeVoidAsync("downloadIfar", $"IFAR-{fresh.Year}-{fresh.Month:00}.docx", reference);
+            message = "Word report generated. Review the report and add your evidence before submission.";
+        }
+        catch (Exception ex) { ShowError(ex); }
+        finally { busy = false; }
+    }
+    private void ShowError(Exception ex)
+    {
+        error = true;
+        if (ex is UnauthorizedAccessException) { data = null; draft.Clear(); extras.Clear(); message = "This report is not available to your account."; }
+        else if (ex is InvalidOperationException) message = ex.Message;
+        else { Logger.LogError(ex, "IFAR generation failed"); message = "The IFAR could not be loaded or generated. Refresh and try again."; }
+    }
+}

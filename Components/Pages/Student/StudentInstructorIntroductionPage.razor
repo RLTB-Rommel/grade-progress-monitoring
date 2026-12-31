@@ -1,0 +1,75 @@
+@page "/student/classoffering/{ClassOfferingId:int}/instructor"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Services
+@using GradeProgressMonitoring.Components.Shared
+@attribute [Authorize(Roles = "Student")]
+@inject TeacherAssessmentService Service
+@inject AuthenticationStateProvider Auth
+@inject ILogger<StudentInstructorIntroductionPage> Logger
+
+<PageTitle>Meet Your Instructor | STRIDE</PageTitle>
+<div class="container py-3">
+    <a class="btn btn-outline-secondary mb-3" href="/student/subjects">Back to My Subjects</a>
+    @if (loading)
+    {
+        <p>Loading your instructor's introduction...</p>
+    }
+    else if (view is null)
+    {
+        <div class="alert alert-secondary" role="status">This introduction is not available for your account or class.</div>
+    }
+    else if (view.Published is null)
+    {
+        <div class="card">
+            <div class="card-body p-4">
+                <h1 class="h3">Meet Your Instructor</h1>
+                <p class="text-muted">@view.SubjectCode · @view.SubjectTitle</p>
+                @if (!string.IsNullOrWhiteSpace(view.InstructorName))
+                {
+                    <p>@view.InstructorName</p>
+                }
+                <p class="mb-0">Your instructor has not published an introduction for students yet.</p>
+            </div>
+        </div>
+    }
+    else
+    {
+        <FacultyIntroductionArticle SubjectLabel="@($"{view.SubjectCode} · {view.SubjectTitle}")"
+            InstructorName="@view.InstructorName" Affiliation="@($"{view.Department} · {view.College}")"
+            Article="@view.Published.Article" PhotoBase64="@view.Published.PhotoBase64"
+            PhotoCaption="@view.Published.PhotoCaption" />
+    }
+</div>
+
+@code {
+    [Parameter] public int ClassOfferingId { get; set; }
+    private TeacherAssessmentService.StudentInstructorIntroduction? view;
+    private bool loading = true;
+    private int loadVersion;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var version = ++loadVersion;
+        var requestedId = ClassOfferingId;
+        loading = true; view = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            var result = await Service.GetStudentInstructorIntroductionAsync(actor, requestedId);
+            if (version == loadVersion) view = result;
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Student instructor introduction read failed ({ExceptionType}).", ex.GetType().Name);
+        }
+        finally
+        {
+            if (version == loadVersion) loading = false;
+        }
+    }
+}

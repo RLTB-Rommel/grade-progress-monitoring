@@ -1,0 +1,1051 @@
+@page "/grading-approvals"
+@rendermode InteractiveServer
+@implements IDisposable
+
+@using System
+@using System.Collections.Generic
+@using System.Linq
+@using System.Threading.Tasks
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+
+@attribute [Authorize(Roles = "DepartmentHead,CollegeSecretary")]
+
+@inject GradingConfigurationReviewService ReviewService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Grading Configuration Approvals | STRIDE</PageTitle>
+
+<h3>Grading Configuration Approvals</h3>
+
+@if (!string.IsNullOrWhiteSpace(error) && detail is null)
+{
+    <div class="alert alert-danger" role="alert">@error</div>
+}
+@if (!string.IsNullOrWhiteSpace(success))
+{
+    <div class="alert alert-success" role="status">@success</div>
+}
+
+@if (loading)
+{
+    <p>Loading your review queue...</p>
+}
+else if (queue is null)
+{
+    <div class="alert alert-warning">
+        The review queue is unavailable to this account.
+    </div>
+    <button type="button" class="btn btn-outline-secondary"
+            disabled="@busy" @onclick="RefreshAsync">
+        Refresh
+    </button>
+}
+else
+{
+    <!-- REVIEWER DESIGNATION AND SCOPE -->
+
+    <div class="card mb-3">
+        <div class="card-body d-flex flex-wrap align-items-center justify-content-between gap-3">
+            <div>
+                <h5 class="mb-1">@queue.Reviewer.FullName</h5>
+                <div>
+                    @RoleName(queue.Reviewer.Role) · @queue.Reviewer.ScopeName
+                </div>
+                <div class="text-muted small">
+                    Designation record ID: @queue.Reviewer.DesignationId
+                </div>
+            </div>
+
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span class="badge bg-warning text-dark">
+                    Pending: @queue.PendingRequests.Count
+                </span>
+                @if (detail is null)
+                {
+                    <button type="button"
+                            class="btn btn-outline-secondary"
+                            disabled="@busy"
+                            @onclick="RefreshAsync">
+                        Refresh
+                    </button>
+                }
+            </div>
+        </div>
+    </div>
+
+    @if (detail is null)
+    {
+        <!-- PENDING APPROVAL REQUESTS -->
+
+        <div class="card mb-4">
+            <div class="card-header">
+                <strong>Pending Approval Requests (@queue.PendingRequests.Count)</strong>
+            </div>
+
+            <div class="card-body">
+                <input type="search"
+                       class="form-control"
+                       placeholder="Search subject, teacher, department or section..."
+                       aria-label="Search pending requests"
+                       @bind="search"
+                       @bind:event="oninput" />
+
+                @if (queue.PendingRequests.Count == 0)
+                {
+                    <p class="text-muted mt-3 mb-0">
+                        There are no pending requests within your current review authority.
+                    </p>
+                }
+            </div>
+
+            @if (queue.PendingRequests.Count > 0)
+            {
+                <div class="table-responsive">
+                    <table class="table table-bordered table-hover align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Subject / Section</th>
+                                <th>Teacher</th>
+                                <th>Department</th>
+                                <th>Term / School Year</th>
+                                <th>Revision</th>
+                                <th>Submitted (UTC)</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var request in FilteredRequests)
+                            {
+                                <tr @key="request.RevisionId">
+                                    <td>
+                                        <strong>@request.SubjectCode</strong>
+                                        <div>@request.SubjectTitle</div>
+                                        <div class="text-muted small">
+                                            @request.Section · @request.ClassType
+                                        </div>
+                                    </td>
+                                    <td>@request.TeacherName</td>
+                                    <td>@request.DepartmentName</td>
+                                    <td>@request.Term / @request.SchoolYear</td>
+                                    <td>@request.RevisionNumber</td>
+                                    <td>@FormatDate(request.SubmittedAtUtc)</td>
+                                    <td>
+                                        <button type="button"
+                                                class="btn btn-primary btn-sm"
+                                                disabled="@busy"
+                                                @onclick="() => OpenRequestAsync(request.RevisionId)">
+                                            Review
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                            @if (!FilteredRequests.Any())
+                            {
+                                <tr>
+                                    <td colspan="7" class="text-muted">
+                                        No requests match your search.
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+
+        <!-- REVIEW HISTORY -->
+
+        <div class="card">
+            <div class="card-header">
+                <strong>My Recent Review Decisions (@queue.RecentDecisions.Count)</strong>
+            </div>
+
+            @if (queue.RecentDecisions.Count == 0)
+            {
+                <div class="card-body text-muted">No completed reviews yet.</div>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-striped align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Subject / Section</th>
+                                <th>Submitting Teacher</th>
+                                <th>Revision</th>
+                                <th>Decision</th>
+                                <th>Current Status</th>
+                                <th>Reviewed (UTC)</th>
+                                <th>Review Remarks / Acknowledgement</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var history in queue.RecentDecisions)
+                            {
+                                <tr @key="history.RevisionId">
+                                    <td>
+                                        <strong>@history.SubjectCode</strong>
+                                        <div>@history.SubjectTitle</div>
+                                        <div class="text-muted small">@history.Section</div>
+                                    </td>
+                                    <td>@history.TeacherName</td>
+                                    <td>@history.RevisionNumber</td>
+                                    <td>
+                                        <span class="badge @StatusCss(OriginalDecision(history))">
+                                            @StatusText(OriginalDecision(history))
+                                        </span>
+                                    </td>
+                                    <td>
+                                        <span class="badge @StatusCss(history.CurrentStatus)">
+                                            @StatusText(history.CurrentStatus)
+                                        </span>
+                                    </td>
+                                    <td>@FormatDate(history.ReviewedAtUtc)</td>
+                                    <td style="min-width:200px;">
+                                        @if (!string.IsNullOrWhiteSpace(history.ReviewRemarks))
+                                        {
+                                            <div style="white-space:pre-wrap;">@history.ReviewRemarks</div>
+                                        }
+                                        else
+                                        {
+                                            <span class="text-muted">No remarks</span>
+                                        }
+
+                                        @if (history.ResponsibilityAcknowledged &&
+                                             !string.IsNullOrWhiteSpace(history.ResponsibilityStatement))
+                                        {
+                                            <details class="mt-1">
+                                                <summary class="text-success">Responsibility acknowledged</summary>
+                                                <div class="small mt-1"
+                                                     style="white-space:pre-wrap;">
+                                                    @history.ResponsibilityStatement
+                                                </div>
+                                            </details>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="card-footer text-muted small">
+                    Shows up to 100 of your most recent review decisions in your current jurisdiction.
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        var request = detail.Request;
+
+        <!-- INDIVIDUAL PENDING REQUEST -->
+
+        <button type="button" class="btn btn-outline-secondary mb-3"
+                disabled="@busy" @onclick="BackToQueue">
+            Back to Pending Requests
+        </button>
+
+        <div class="card mb-3">
+            <div class="card-header d-flex gap-2 flex-wrap align-items-center">
+                <strong>Review Revision @request.RevisionNumber</strong>
+                <span class="badge bg-warning text-dark">Pending Approval</span>
+            </div>
+            <div class="card-body">
+                <h5>@request.SubjectCode — @request.SubjectTitle</h5>
+                <div><strong>Teacher:</strong> @request.TeacherName</div>
+                <div><strong>College:</strong> @request.CollegeName</div>
+                <div><strong>Department:</strong> @request.DepartmentName</div>
+                <div><strong>Section:</strong> @request.Section · @request.ClassType</div>
+                <div><strong>Term:</strong> @request.Term / @request.SchoolYear</div>
+                <div><strong>Submitted (UTC):</strong> @FormatDate(request.SubmittedAtUtc)</div>
+
+                <hr />
+
+                <strong>Change Justification</strong>
+                @if (!string.IsNullOrWhiteSpace(request.ChangeJustification))
+                {
+                    <div style="white-space:pre-wrap;">@request.ChangeJustification</div>
+                }
+                else
+                {
+                    <div class="text-muted">No justification provided.</div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(detail.PreviousReviewRemarks))
+                {
+                    <div class="mt-3">
+                        <strong>Previous Review Remarks</strong>
+                        <div style="white-space:pre-wrap;">@detail.PreviousReviewRemarks</div>
+                    </div>
+                }
+            </div>
+        </div>
+
+        @if (detail.ProtectionViolations.Count > 0)
+        {
+            <div class="alert alert-danger" role="alert">
+                <strong>Configuration change prohibited.</strong>
+                <ul class="mb-1">
+                    @foreach (var violation in detail.ProtectionViolations)
+                    {
+                        <li>@violation</li>
+                    }
+                </ul>
+                Return or reject this request. Approval is not permitted.
+            </div>
+        }
+        @if (detail.HasScoreRecords)
+        {
+            <div class="alert alert-warning">
+                <strong>Existing assessment records affect grading.</strong>
+                Approval and activation are paused until the grade-impact assessment
+                and audit workflow is available. You may return or reject the request.
+            </div>
+        }
+
+        <!-- PROPOSED COMPONENTS VERSUS CURRENTLY ACTIVE RULES -->
+
+        <div class="card mb-3">
+            <div class="card-header">
+                <strong>Grading Component Comparison</strong>
+            </div>
+            <div class="card-body">
+                @if (detail.ActiveRevisionNumber.HasValue)
+                {
+                    <p class="mb-1">
+                        Active revision: <strong>@detail.ActiveRevisionNumber</strong>
+                        · Proposed revision: <strong>@request.RevisionNumber</strong>
+                    </p>
+                    <p class="text-muted mb-0">Highlighted rows contain proposed changes.</p>
+                }
+                else
+                {
+                    <p class="mb-0">
+                        No previously activated grading configuration exists.
+                        This is the proposed configuration for review.
+                    </p>
+                }
+            </div>
+            <div class="table-responsive">
+                <table class="table table-bordered align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Component</th>
+                            <th>Active Weight</th>
+                            <th>Proposed Weight</th>
+                            <th>Active M / B</th>
+                            <th>Proposed M / B</th>
+                            <th>Active Calculation Method</th>
+                            <th>Proposed Calculation Method</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var rule in detail.ProposedConfiguration.Components)
+                        {
+                            var activeRule = detail.ActiveConfiguration?.Components
+                                .FirstOrDefault(c => c.ComponentType == rule.ComponentType);
+
+                            <tr @key="rule.ComponentType"
+                                class="@(activeRule is not null && !RulesMatch(activeRule, rule) ? "table-warning" : "")">
+                                <td>
+                                    @GradingTemplateService.GetComponentDisplayName(rule.ComponentType, request.ClassType)
+                                </td>
+                                <td>@WeightText(activeRule)</td>
+                                <td><strong>@WeightText(rule)</strong></td>
+                                <td>@FormulaText(activeRule)</td>
+                                <td>@FormulaText(rule)</td>
+                                <td>@CalculationText(activeRule)</td>
+                                <td>@CalculationText(rule)</td>
+                            </tr>
+                        }
+                        <tr class="table-light fw-bold">
+                            <td>Total enabled weight</td>
+                            <td>
+                                @(detail.ActiveConfiguration is null
+                                    ? "—" : TotalWeightText(detail.ActiveConfiguration))
+                            </td>
+                            <td>@TotalWeightText(detail.ProposedConfiguration)</td>
+                            <td colspan="4"></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="card-footer text-muted small">
+                M = Multiplier; B = Base.
+                Percentage = (Raw Score / Maximum Score) × M + B.
+            </div>
+        </div>
+
+        <!-- RUBRIC AND LATE SUBMISSION POLICY COMPARISON -->
+        <div class="card mb-3">
+            <div class="card-header">
+                <strong>Assessment Rubric and Late Submission Comparison</strong>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-bordered align-middle mb-0">
+                    <thead class="table-light">
+                        <tr><th>Component</th><th>Active assessment rules</th><th>Proposed assessment rules</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var rule in detail.ProposedConfiguration.Components.Where(c =>
+                            c.ComponentType != ComponentType.Attendance))
+                        {
+                            var activeRule = detail.ActiveConfiguration?.Components
+                                .FirstOrDefault(c => c.ComponentType == rule.ComponentType);
+                            <tr @key="rule.ComponentType"
+                                class="@(activeRule is not null && !RulesMatch(activeRule, rule) ? "table-warning" : "")">
+                                <td>@GradingTemplateService.GetComponentDisplayName(rule.ComponentType, request.ClassType)</td>
+                                <td style="white-space:pre-line;">@AssessmentPolicyText(activeRule)</td>
+                                <td style="white-space:pre-line;">@AssessmentPolicyText(rule)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="card-footer small text-muted">
+                A late deduction is a percentage of the maximum, subtracted from earned points.
+                Philippine calendar days include weekends and holidays. A documented extension replaces
+                the effective deadline without deleting the original deadline.
+            </div>
+        </div>
+
+        <!-- GRADE SCALE COMPARISON -->
+
+        <div class="card mb-3">
+            <div class="card-header">
+                <strong>Grade Equivalency Scale Comparison</strong>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-bordered align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Minimum Percentage</th>
+                            <th>Active Equivalent</th>
+                            <th>Active Passing</th>
+                            <th>Proposed Equivalent</th>
+                            <th>Proposed Passing</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var threshold in ScaleThresholds(detail))
+                        {
+                            var activeEntry = detail.ActiveConfiguration?.GradeScale
+                                .FirstOrDefault(g => g.MinimumPercent == threshold);
+
+                            var proposedEntry = detail.ProposedConfiguration.GradeScale
+                                .FirstOrDefault(g => g.MinimumPercent == threshold);
+
+                            <tr @key="threshold"
+                                class="@(detail.ActiveConfiguration is not null &&
+                                         !ScaleEntriesMatch(activeEntry, proposedEntry)
+                                         ? "table-warning" : "")">
+                                <td>@(threshold.ToString("0.##"))%</td>
+                                <td>@(activeEntry?.Equivalent ?? "—")</td>
+                                <td>@PassingText(activeEntry)</td>
+                                <td><strong>@(proposedEntry?.Equivalent ?? "—")</strong></td>
+                                <td>@PassingText(proposedEntry)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="card-footer text-muted small">
+                A dash means that the particular threshold does not exist in that scale.
+                Each threshold applies until the next higher threshold.
+            </div>
+        </div>
+
+        <!-- REVIEW DECISION -->
+
+        <div class="card mb-3">
+            <div class="card-header">
+                <strong>Review Decision</strong>
+            </div>
+            <div class="card-body">
+                @if (!string.IsNullOrWhiteSpace(error))
+                {
+                    <div class="alert alert-danger" role="alert">@error</div>
+                }
+                <fieldset disabled="@(busy || confirmDecision)">
+                    <div class="mb-3">
+                        <label class="form-label" for="review-decision">Decision</label>
+
+                        <select id="review-decision"
+                                class="form-select"
+                                value="@decisionValue"
+                                @onchange="DecisionChanged">
+                            <option value="">-- Select Review Decision --</option>
+                            <option value="Approve" disabled="@(detail.ProtectionViolations.Count > 0 || detail.HasScoreRecords)">Approve</option>
+                            <option value="Return">Return for Revision</option>
+                            <option value="Reject">Reject</option>
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label" for="review-remarks">
+                            Review Remarks
+                            @(Decision == GradingConfigurationReviewService.ReviewDecision.Return ||
+                              Decision == GradingConfigurationReviewService.ReviewDecision.Reject
+                                ? "(Required)" : "(Optional)")
+                        </label>
+                        <textarea id="review-remarks"
+                                  class="form-control"
+                                  maxlength="4000"
+                                  rows="4"
+                                  @bind="remarks"
+                                  @bind:event="oninput"></textarea>
+                    </div>
+
+                    @if (Decision == GradingConfigurationReviewService.ReviewDecision.Approve)
+                    {
+                        <div class="alert alert-info">
+                            <h6>Shared Responsibility Acknowledgement</h6>
+
+                            <div class="form-check">
+                                <input id="responsibility-acknowledgement"
+                                       type="checkbox"
+                                       class="form-check-input"
+                                       @bind="responsibilityAcknowledged" />
+
+                                <label class="form-check-label"
+                                       for="responsibility-acknowledgement">
+                                    @GradingConfigurationReviewService.ResponsibilityAcknowledgement
+                                </label>
+                            </div>
+                        </div>
+
+                        @if (detail.Reviewer.Role == "CollegeSecretary")
+                        {
+                            <p class="text-muted">
+                                This approval will be recorded in your capacity as the
+                                College Secretary representing the College Dean.
+                            </p>
+                        }
+                    }
+                    else if (Decision == GradingConfigurationReviewService.ReviewDecision.Return)
+                    {
+                        <p class="text-muted">
+                            The teacher must prepare a new revision responding to your remarks.
+                            The original submitted revision will be preserved.
+                        </p>
+                    }
+                    else if (Decision == GradingConfigurationReviewService.ReviewDecision.Reject)
+                    {
+                        <p class="text-muted">
+                            This submission will be rejected. The submitted configuration
+                            and your review decision will remain in the revision history.
+                        </p>
+                    }
+
+                    <button type="button" class="btn btn-primary"
+                            disabled="@(!Decision.HasValue || busy)"
+                            @onclick="RequestConfirmation">
+                        Continue
+                    </button>
+                </fieldset>
+
+                @if (confirmDecision && Decision.HasValue)
+                {
+                    <div class="alert alert-warning mt-3 mb-0">
+                        <strong>Confirm @DecisionLabel(Decision.Value)</strong>
+                        <p class="mb-2">
+                            Record this decision for revision @request.RevisionNumber?
+                            This will close the pending review.
+                        </p>
+                        <button type="button"
+                                class="@DecisionButtonCss(Decision.Value)"
+                                disabled="@busy"
+                                @onclick="ConfirmReviewAsync">
+                            @(busy ? "Recording decision..." : DecisionLabel(Decision.Value))
+                        </button>
+                        <button type="button" class="btn btn-secondary ms-2"
+                                disabled="@busy"
+                                @onclick="CancelConfirmation">
+                            Cancel
+                        </button>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private GradingConfigurationReviewService.ReviewQueueData? queue;
+    private GradingConfigurationReviewService.ReviewRequestData? detail;
+
+    private bool loading = true;
+    private bool busy;
+    private bool disposed;
+    private bool confirmDecision;
+    private bool responsibilityAcknowledged;
+
+    private string search = "";
+    private string decisionValue = "";
+    private string remarks = "";
+    private string? error;
+    private string? success;
+
+    private GradingConfigurationReviewService.ReviewDecision? Decision =>
+        decisionValue switch
+        {
+            "Approve" => GradingConfigurationReviewService.ReviewDecision.Approve,
+            "Return" => GradingConfigurationReviewService.ReviewDecision.Return,
+            "Reject" => GradingConfigurationReviewService.ReviewDecision.Reject,
+            _ => null
+        };
+
+    private IEnumerable<GradingConfigurationReviewService.RequestSummary> FilteredRequests
+    {
+        get
+        {
+            if (queue is null)
+                return Array.Empty<GradingConfigurationReviewService.RequestSummary>();
+
+            var key = search.Trim();
+
+            if (key.Length == 0)
+                return queue.PendingRequests;
+
+            return queue.PendingRequests.Where(r =>
+                r.SubjectCode.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+                r.SubjectTitle.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+                r.TeacherName.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+                r.DepartmentName.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+                r.Section.Contains(key, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadQueueAsync();
+    }
+
+    // ==================================================
+    // LOAD REVIEW QUEUE
+    // ==================================================
+
+    private async Task LoadQueueAsync()
+    {
+        loading = true;
+        queue = null;
+        ResetDetail();
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            var loaded = await ReviewService.GetReviewQueueAsync(actor);
+
+            if (!disposed)
+                queue = loaded;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (!disposed)
+                error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("GradingConfigurationApprovals")
+                .LogError(ex, "Unable to load the grading review queue.");
+
+            if (!disposed)
+                error = "Unable to load the review queue. Please try again.";
+        }
+        finally
+        {
+            if (!disposed)
+                loading = false;
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (busy || loading)
+            return;
+
+        error = success = null;
+        await LoadQueueAsync();
+    }
+
+    private async Task OpenRequestAsync(int revisionId)
+    {
+        if (busy || loading || queue is null ||
+            !queue.PendingRequests.Any(r => r.RevisionId == revisionId))
+            return;
+
+        busy = true;
+        error = success = null;
+        ResetDetail();
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+
+            var loaded = await ReviewService.GetReviewRequestAsync(
+                actor, revisionId);
+
+            if (!disposed)
+                detail = loaded;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (!disposed)
+            {
+                await LoadQueueAsync();
+                error = ex.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("GradingConfigurationApprovals")
+                .LogError(ex, "Unable to open grading revision {RevisionId}.", revisionId);
+
+            if (!disposed)
+                error = "Unable to load the selected configuration. Refresh and try again.";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void BackToQueue()
+    {
+        if (busy)
+            return;
+
+        error = success = null;
+        ResetDetail();
+    }
+
+    private void ResetDetail()
+    {
+        detail = null;
+        decisionValue = "";
+        remarks = "";
+        responsibilityAcknowledged = false;
+        confirmDecision = false;
+    }
+
+    private void DecisionChanged(ChangeEventArgs args)
+    {
+        decisionValue = args.Value?.ToString() ?? "";
+        responsibilityAcknowledged = false;
+        confirmDecision = false;
+        error = null;
+    }
+
+    // ==================================================
+    // CONFIRM AND RECORD A REVIEW DECISION
+    // ==================================================
+
+    private bool ValidateDecision()
+    {
+        error = null;
+
+        if (detail is null || !Decision.HasValue)
+        {
+            error = "Select a review decision.";
+            return false;
+        }
+
+        if (remarks.Trim().Length > 4000)
+        {
+            error = "Review remarks cannot exceed 4000 characters.";
+            return false;
+        }
+
+        if (Decision == GradingConfigurationReviewService.ReviewDecision.Approve)
+        {
+            if (detail.ProtectionViolations.Count > 0)
+            {
+                error = "This proposed configuration cannot be approved. Return or reject it.";
+                return false;
+            }
+
+            if (detail.HasScoreRecords)
+            {
+                error = "A grade-impact assessment is required before approval.";
+                return false;
+            }
+
+            if (!responsibilityAcknowledged)
+            {
+                error = "Acknowledge shared responsibility before approving.";
+                return false;
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(remarks))
+        {
+            error = "Review remarks are required when returning or rejecting the configuration.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private void RequestConfirmation()
+    {
+        if (busy || !ValidateDecision())
+            return;
+
+        success = null;
+        confirmDecision = true;
+    }
+
+    private void CancelConfirmation()
+    {
+        if (!busy)
+            confirmDecision = false;
+    }
+
+    private async Task ConfirmReviewAsync()
+    {
+        if (busy || !confirmDecision ||
+            !ValidateDecision() || detail is null || !Decision.HasValue)
+            return;
+
+        var request = detail.Request;
+        var selectedDecision = Decision.Value;
+        var reviewRemarks = remarks;
+        var acknowledged = responsibilityAcknowledged;
+
+        busy = true;
+        success = null;
+
+        try
+        {
+            var actor = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+
+            var result = await ReviewService.ReviewAsync(
+                actor,
+                request.RevisionId,
+                request.UpdatedAtUtc,
+                selectedDecision,
+                reviewRemarks,
+                acknowledged);
+
+            if (!disposed)
+            {
+                success = result.Status switch
+                {
+                    GradingConfigurationStatus.Approved =>
+                        $"Revision {request.RevisionNumber} approved. It is awaiting presentation and activation.",
+
+                    GradingConfigurationStatus.Returned =>
+                        $"Revision {request.RevisionNumber} returned for revision.",
+
+                    GradingConfigurationStatus.Rejected =>
+                        $"Revision {request.RevisionNumber} rejected.",
+
+                    _ => "Review decision recorded."
+                };
+
+                await LoadQueueAsync();
+            }
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            if (!disposed)
+            {
+                await LoadQueueAsync();
+                error = ex.Message;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!disposed)
+            {
+                await LoadQueueAsync();
+                error = ex.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("GradingConfigurationApprovals")
+                .LogError(ex, "Unable to review grading revision {RevisionId}.", request.RevisionId);
+
+            if (!disposed)
+            {
+                await LoadQueueAsync();
+                error = "The review decision could not be recorded. Refresh and check its current status.";
+            }
+        }
+        finally
+        {
+            confirmDecision = false;
+            busy = false;
+        }
+    }
+
+    // ==================================================
+    // COMPARISON AND DISPLAY HELPERS
+    // ==================================================
+
+    private static string RoleName(string role) => role switch
+    {
+        "DepartmentHead" => "Department Head",
+        "CollegeSecretary" => "College Secretary",
+        _ => role
+    };
+
+    private static string StatusText(GradingConfigurationStatus status) => status switch
+    {
+        GradingConfigurationStatus.PendingApproval => "Pending Approval",
+        _ => status.ToString()
+    };
+
+    private static GradingConfigurationStatus OriginalDecision(
+        GradingConfigurationReviewService.ReviewHistoryRow row)
+    {
+        return row.ResponsibilityAcknowledged
+            ? GradingConfigurationStatus.Approved
+            : row.CurrentStatus;
+    }
+
+    private static string StatusCss(GradingConfigurationStatus status) => status switch
+    {
+        GradingConfigurationStatus.Approved => "bg-success",
+        GradingConfigurationStatus.Locked => "bg-success",
+        GradingConfigurationStatus.PendingApproval => "bg-warning text-dark",
+        GradingConfigurationStatus.Returned => "bg-warning text-dark",
+        GradingConfigurationStatus.Rejected => "bg-danger",
+        _ => "bg-secondary"
+    };
+
+    private static string DecisionLabel(
+        GradingConfigurationReviewService.ReviewDecision decision) => decision switch
+        {
+            GradingConfigurationReviewService.ReviewDecision.Approve => "Approve",
+            GradingConfigurationReviewService.ReviewDecision.Return => "Return for Revision",
+            GradingConfigurationReviewService.ReviewDecision.Reject => "Reject",
+            _ => "Confirm"
+        };
+
+    private static string DecisionButtonCss(
+        GradingConfigurationReviewService.ReviewDecision decision) => decision switch
+        {
+            GradingConfigurationReviewService.ReviewDecision.Approve => "btn btn-success",
+            GradingConfigurationReviewService.ReviewDecision.Return => "btn btn-warning",
+            GradingConfigurationReviewService.ReviewDecision.Reject => "btn btn-danger",
+            _ => "btn btn-primary"
+        };
+
+    private static string FormatDate(DateTime? value) =>
+        value.HasValue ? value.Value.ToString("yyyy-MM-dd HH:mm") : "—";
+
+    private static string WeightText(ComponentGradingRule? rule) =>
+        rule is null ? "—" :
+        rule.IsEnabled ? $"{rule.WeightPercent:0.##}%" : "Disabled";
+
+    private static string FormulaText(ComponentGradingRule? rule) =>
+        rule is null || !rule.IsEnabled
+            ? "—"
+            : $"{rule.Multiplier:0.##} / {rule.Base:0.##}";
+
+    private static string CalculationText(ComponentGradingRule? rule)
+    {
+        if (rule is null || !rule.IsEnabled)
+            return "—";
+
+        return rule.CalculationMode switch
+        {
+            GradeCalculationMode.WeightedExamPeriods =>
+                $"Weighted periods: Prelim {rule.PrelimWeightPercent:0.##}%, " +
+                $"Midterm {rule.MidtermWeightPercent:0.##}%, " +
+                $"Finals {rule.FinalsWeightPercent:0.##}%",
+
+            GradeCalculationMode.QuizReplacement =>
+                "Consideration quiz replacement",
+
+            _ => "Total points"
+        };
+    }
+
+    private static string AssessmentPolicyText(ComponentGradingRule? rule)
+    {
+        if (rule is null) return "—";
+        if (!rule.IsEnabled) return "Disabled";
+
+        var lines = new List<string>();
+        if (rule.EntryMode == AssessmentEntryMode.Rubric)
+        {
+            lines.Add($"Rubric — {rule.RubricCriteria.Sum(c => c.MaximumPoints):0.##} points");
+            lines.AddRange(rule.RubricCriteria.Select(c => $"{c.Name}: {c.MaximumPoints:0.##}"));
+        }
+        else
+            lines.Add("Direct raw score");
+
+        if (!rule.LateSubmission.IsEnabled)
+            lines.Add("No late deductions");
+        else
+        {
+            lines.Add("Calendar-day late deductions:");
+            for (int i = 0; i < rule.LateSubmission.Days.Count; i++)
+                lines.Add($"Day {i + 1}: {rule.LateSubmission.Days[i].DeductionPercent:0.##}%");
+            lines.Add($"Day {rule.LateSubmission.Days.Count + 1} onwards: zero");
+        }
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static string TotalWeightText(
+        GradingConfigurationDefinition configuration) =>
+        $"{configuration.Components.Where(c => c.IsEnabled).Sum(c => c.WeightPercent):0.##}%";
+
+    private static bool RulesMatch(
+        ComponentGradingRule active, ComponentGradingRule proposed)
+    {
+        if (active.IsEnabled != proposed.IsEnabled)
+            return false;
+
+        if (!active.IsEnabled)
+            return true;
+
+        return active.WeightPercent == proposed.WeightPercent &&
+               active.Multiplier == proposed.Multiplier &&
+               active.Base == proposed.Base &&
+               active.CalculationMode == proposed.CalculationMode &&
+               AssessmentScoringRules.SameSettings(active, proposed) &&
+               (active.CalculationMode != GradeCalculationMode.WeightedExamPeriods ||
+                (active.PrelimWeightPercent == proposed.PrelimWeightPercent &&
+                 active.MidtermWeightPercent == proposed.MidtermWeightPercent &&
+                 active.FinalsWeightPercent == proposed.FinalsWeightPercent));
+    }
+
+    private static IEnumerable<decimal> ScaleThresholds(
+        GradingConfigurationReviewService.ReviewRequestData review)
+    {
+        var active = review.ActiveConfiguration?.GradeScale
+            .Select(g => g.MinimumPercent) ?? Enumerable.Empty<decimal>();
+
+        return active.Union(
+                review.ProposedConfiguration.GradeScale.Select(g => g.MinimumPercent))
+            .OrderByDescending(t => t);
+    }
+
+    private static bool ScaleEntriesMatch(
+        GradeScaleEntry? active, GradeScaleEntry? proposed)
+    {
+        if (active is null || proposed is null)
+            return active is null && proposed is null;
+
+        return string.Equals(
+                   active.Equivalent, proposed.Equivalent, StringComparison.Ordinal) &&
+               active.IsPassing == proposed.IsPassing;
+    }
+
+    private static string PassingText(GradeScaleEntry? entry) =>
+        entry is null ? "—" : entry.IsPassing ? "Yes" : "No";
+
+    public void Dispose()
+    {
+        disposed = true;
+    }
+}

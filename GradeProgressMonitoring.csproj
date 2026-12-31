@@ -22,4 +22,7 @@
     <Folder Include="wwwroot\images\" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="ReportTemplates/FacultyIdpTemplate.docx" LogicalName="GradeProgressMonitoring.FacultyIdpTemplate.docx" />
+  </ItemGroup>
 </Project>

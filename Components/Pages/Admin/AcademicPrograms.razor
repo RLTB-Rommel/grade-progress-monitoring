@@ -1,0 +1,700 @@
+@page "/admin/departments/{DepartmentId:int}/programs"
+
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
+
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(Microsoft.AspNetCore.Components.Web.RenderMode.InteractiveServer)
+
+@inject IServiceScopeFactory ScopeFactory
+@inject AuthenticationStateProvider AuthState
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Academic Program Management | STRIDE</PageTitle>
+
+<h3>Academic Program Management</h3>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        @message
+    </div>
+}
+
+@if (loading)
+{
+    <p>Loading academic programs...</p>
+}
+else if (selectedDepartment is null)
+{
+    <div class="alert alert-warning">
+        Department not found or unavailable.
+    </div>
+
+    <a href="/admin/colleges"
+       class="btn btn-outline-secondary">
+        Back to Colleges
+    </a>
+}
+else
+{
+    <a href="@($"/admin/colleges/{selectedDepartment.CollegeId}/departments")"
+       class="btn btn-outline-secondary mb-3">
+
+        Back to Departments
+
+    </a>
+
+
+    @* INSTITUTIONAL AFFILIATION *@
+
+    <div class="alert alert-primary">
+
+        <strong>
+            @selectedDepartment.College.Name
+        </strong>
+
+        <div>
+            @selectedDepartment.Name
+            (@selectedDepartment.Code)
+        </div>
+
+    </div>
+
+
+    @if (!selectedDepartment.IsActive ||
+         !selectedDepartment.College.IsActive)
+    {
+        <div class="alert alert-warning">
+            The college or department is inactive.
+            Academic programs can be viewed but cannot be modified.
+        </div>
+    }
+
+
+    @* ==============================================
+       ADD / EDIT PROGRAM
+       ============================================== *@
+
+    <div class="card mb-4">
+
+        <div class="card-header">
+
+            <strong>
+                @(form.Id == 0
+                    ? "Add Academic Program"
+                    : "Edit Academic Program")
+            </strong>
+
+        </div>
+
+        <div class="card-body">
+
+            <EditForm Model="@form"
+                      OnValidSubmit="SaveAsync"
+                      FormName="academic-program-form">
+
+                <DataAnnotationsValidator />
+
+                <ValidationSummary />
+
+                <fieldset disabled="@(busy ||
+                          !selectedDepartment.IsActive ||
+                          !selectedDepartment.College.IsActive)">
+
+
+                    <!-- PROGRAM CODE -->
+
+                    <div class="mb-3">
+
+                        <label class="form-label"
+                               for="programCode">
+                            Program Code
+                        </label>
+
+                        <InputText id="programCode"
+                                   class="form-control"
+                                   placeholder="e.g., BETET"
+                                   @bind-Value="form.Code" />
+
+                        <ValidationMessage For="@(() => form.Code)" />
+
+                    </div>
+
+
+                    <!-- PROGRAM NAME -->
+
+                    <div class="mb-3">
+
+                        <label class="form-label"
+                               for="programName">
+                            Program Name
+                        </label>
+
+                        <InputText id="programName"
+                                   class="form-control"
+                                   placeholder="Enter official program name"
+                                   @bind-Value="form.Name" />
+
+                        <ValidationMessage For="@(() => form.Name)" />
+
+                    </div>
+
+
+                    <!-- ACTIVE STATUS -->
+
+                    <div class="form-check mb-3">
+
+                        <InputCheckbox id="programActive"
+                                       class="form-check-input"
+                                       @bind-Value="form.IsActive" />
+
+                        <label class="form-check-label"
+                               for="programActive">
+                            Active
+                        </label>
+
+                    </div>
+
+
+                    <!-- SAVE BUTTON -->
+
+                    <button type="submit"
+                            class="btn btn-primary">
+
+                        @(busy
+                            ? "Saving..."
+                            : form.Id == 0
+                                ? "Save Program"
+                                : "Update Program")
+
+                    </button>
+
+
+                    <!-- CANCEL BUTTON -->
+
+                    <button type="button"
+                            class="btn btn-secondary ms-2"
+                            @onclick="ResetForm">
+
+                        Cancel
+
+                    </button>
+
+                </fieldset>
+
+            </EditForm>
+
+        </div>
+
+    </div>
+
+
+    @* ==============================================
+       REGISTERED ACADEMIC PROGRAMS
+       ============================================== *@
+
+    <div class="card">
+
+        <div class="card-header">
+
+            <strong>
+                Registered Programs (@programs.Count)
+            </strong>
+
+        </div>
+
+        <div class="card-body">
+
+            @if (programs.Count == 0)
+            {
+                <p class="text-muted">
+                    No academic programs have been registered
+                    under this department.
+                </p>
+            }
+            else
+            {
+                <div class="table-responsive">
+
+                    <table class="table table-bordered table-hover">
+
+                        <thead class="table-light">
+
+                            <tr>
+                                <th>#</th>
+                                <th>Program Code</th>
+                                <th>Program Name</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody>
+
+                            @for (int i = 0; i < programs.Count; i++)
+                            {
+                                var program = programs[i];
+
+                                <tr @key="program.Id">
+
+                                    <td>@(i + 1)</td>
+
+                                    <td>@program.Code</td>
+
+                                    <td>@program.Name</td>
+
+                                    <td>
+
+                                        @if (program.IsActive)
+                                        {
+                                            <span class="badge bg-success">
+                                                Active
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge bg-secondary">
+                                                Inactive
+                                            </span>
+                                        }
+
+                                    </td>
+
+                                    <td>
+
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-primary"
+                                                disabled="@(busy ||
+                                                    !selectedDepartment.IsActive ||
+                                                    !selectedDepartment.College.IsActive)"
+                                @onclick="() => EditProgram(program)">
+
+                            Edit
+
+                        </button>
+
+                    </td>
+
+                </tr>
+            }
+
+        </tbody>
+
+    </table>
+
+</div>
+            }
+
+</div>
+
+</div>
+}
+
+
+@code {
+
+    // ==================================================
+    // COMPONENT VARIABLES
+    // ==================================================
+
+    [Parameter]
+    public int DepartmentId { get; set; }
+
+    private Department? selectedDepartment;
+
+    private List<AcademicProgram> programs = new();
+
+    private ProgramInput form = new();
+
+    private string? message;
+
+    private bool isError;
+
+    private bool busy;
+
+    private bool loading = true;
+
+
+    // ==================================================
+    // INITIALIZE PAGE
+    // ==================================================
+
+    protected override async Task OnParametersSetAsync()
+    {
+        loading = true;
+
+        ResetForm();
+
+        selectedDepartment = null;
+
+        programs.Clear();
+
+        try
+        {
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("AcademicProgramManagement")
+                .LogError(ex, "Unable to load academic programs.");
+
+            ShowMessage(
+                "Unable to load academic programs.",
+                true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+
+    // ==================================================
+    // VERIFY ADMINISTRATOR ACCESS
+    // ==================================================
+
+    private async Task<bool> IsCurrentAdminAsync(
+        UserManager<ApplicationUser> userManager)
+    {
+        var state =
+            await AuthState.GetAuthenticationStateAsync();
+
+        if (state.User.Identity?.IsAuthenticated != true)
+        {
+            return false;
+        }
+
+        var user = await userManager.GetUserAsync(
+            state.User);
+
+        return user is not null &&
+            await userManager.IsInRoleAsync(user, "Admin");
+    }
+
+
+    // ==================================================
+    // LOAD DEPARTMENT AND PROGRAMS
+    // ==================================================
+
+    private async Task LoadAsync()
+    {
+        await using var scope =
+            ScopeFactory.CreateAsyncScope();
+
+        var db = scope.ServiceProvider
+            .GetRequiredService<ApplicationDbContext>();
+
+        var userManager = scope.ServiceProvider
+            .GetRequiredService<UserManager<ApplicationUser>>();
+
+        if (!await IsCurrentAdminAsync(userManager))
+        {
+            selectedDepartment = null;
+
+            programs.Clear();
+
+            ShowMessage(
+                "Administrator access is required.",
+                true);
+
+            return;
+        }
+
+        selectedDepartment = await db.Departments
+
+            .AsNoTracking()
+
+            .Include(d => d.College)
+
+            .FirstOrDefaultAsync(d => d.Id == DepartmentId);
+
+        if (selectedDepartment is null)
+        {
+            programs.Clear();
+
+            return;
+        }
+
+        programs = await db.AcademicPrograms
+
+            .AsNoTracking()
+
+            .Where(p => p.DepartmentId == DepartmentId)
+
+            .OrderBy(p => p.Name)
+
+            .ThenBy(p => p.Code)
+
+            .ToListAsync();
+    }
+
+
+    // ==================================================
+    // SAVE OR UPDATE PROGRAM
+    // ==================================================
+
+    private async Task SaveAsync()
+    {
+        if (busy || loading || selectedDepartment is null)
+            return;
+
+        busy = true;
+
+        message = null;
+
+        var departmentId = DepartmentId;
+
+        var programId = form.Id;
+
+        var code = form.Code.Trim().ToUpperInvariant();
+
+        var name = form.Name.Trim();
+
+        var isActive = form.IsActive;
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(code) ||
+                string.IsNullOrWhiteSpace(name))
+            {
+                ShowMessage(
+                    "Program code and name are required.",
+                    true);
+
+                return;
+            }
+
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            var userManager = scope.ServiceProvider
+                .GetRequiredService<UserManager<ApplicationUser>>();
+
+
+            // Verify administrator authorization.
+
+            if (!await IsCurrentAdminAsync(userManager))
+            {
+                ShowMessage(
+                    "Administrator access is required.",
+                    true);
+
+                return;
+            }
+
+
+            // Verify department and college availability.
+
+            bool activeDepartment =
+                await db.Departments.AnyAsync(d =>
+
+                    d.Id == departmentId &&
+
+                    d.IsActive &&
+
+                    d.College.IsActive);
+
+            if (!activeDepartment)
+            {
+                ShowMessage(
+                    "The selected department or college is inactive.",
+                    true);
+
+                return;
+            }
+
+
+            // Prevent duplicate program codes
+            // within the same department.
+
+            bool duplicate =
+                await db.AcademicPrograms.AnyAsync(p =>
+
+                    p.DepartmentId == departmentId &&
+
+                    p.Code == code &&
+
+                    p.Id != programId);
+
+            if (duplicate)
+            {
+                ShowMessage(
+                    "This program code already exists " +
+                    "under the selected department.",
+                    true);
+
+                return;
+            }
+
+
+            bool isNew = programId == 0;
+
+
+            // Register new academic program.
+
+            if (isNew)
+            {
+                var program = new AcademicProgram
+                {
+                    DepartmentId = departmentId,
+
+                    Code = code,
+
+                    Name = name,
+
+                    IsActive = isActive
+                };
+
+                db.AcademicPrograms.Add(program);
+            }
+
+
+            // Update existing program.
+
+            else
+            {
+                var program =
+                    await db.AcademicPrograms.FirstOrDefaultAsync(p =>
+
+                        p.Id == programId &&
+
+                        p.DepartmentId == departmentId);
+
+                if (program is null)
+                {
+                    ShowMessage(
+                        "Academic program was not found.",
+                        true);
+
+                    return;
+                }
+
+                program.Code = code;
+
+                program.Name = name;
+
+                program.IsActive = isActive;
+            }
+
+
+            await db.SaveChangesAsync();
+
+            form = new ProgramInput();
+
+            ShowMessage(
+                isNew
+                    ? "Academic program successfully registered."
+                    : "Academic program successfully updated.",
+                false);
+
+            try
+            {
+                await LoadAsync();
+            }
+            catch (Exception ex)
+            {
+                LoggerFactory.CreateLogger(
+                    "AcademicProgramManagement")
+
+                    .LogError(ex, "Unable to refresh programs.");
+
+                ShowMessage(
+                    "Program saved. Reload the page to refresh the list.",
+                    true);
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger(
+                "AcademicProgramManagement")
+
+                .LogError(ex, "Unable to save academic program.");
+
+            ShowMessage(
+                "Unable to save the academic program.",
+                true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+
+    // ==================================================
+    // EDIT EXISTING PROGRAM
+    // ==================================================
+
+    private void EditProgram(AcademicProgram program)
+    {
+        form = new ProgramInput
+        {
+            Id = program.Id,
+
+            Code = program.Code,
+
+            Name = program.Name,
+
+            IsActive = program.IsActive
+        };
+
+        message = null;
+    }
+
+
+    // ==================================================
+    // RESET FORM
+    // ==================================================
+
+    private void ResetForm()
+    {
+        form = new ProgramInput();
+
+        message = null;
+    }
+
+
+    // ==================================================
+    // DISPLAY STATUS MESSAGE
+    // ==================================================
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+
+        isError = error;
+    }
+
+
+    // ==================================================
+    // PROGRAM INPUT MODEL
+    // ==================================================
+
+    private sealed class ProgramInput
+    {
+        public int Id { get; set; }
+
+        [Required(ErrorMessage = "Program code is required.")]
+        [MaxLength(30)]
+        public string Code { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Program name is required.")]
+        [MaxLength(200)]
+        public string Name { get; set; } = string.Empty;
+
+        public bool IsActive { get; set; } = true;
+    }
+}

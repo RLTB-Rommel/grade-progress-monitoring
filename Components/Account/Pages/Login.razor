@@ -1,88 +1,233 @@
-﻿@page "/Account/Login"
+@page "/Account/Login"
 
 @using System.ComponentModel.DataAnnotations
 @using Microsoft.AspNetCore.Authentication
 @using Microsoft.AspNetCore.Identity
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.EntityFrameworkCore
 @using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
 
 @inject UserManager<ApplicationUser> UserManager
 @inject SignInManager<ApplicationUser> SignInManager
 @inject ILogger<Login> Logger
 @inject NavigationManager NavigationManager
 @inject IdentityRedirectManager RedirectManager
+@inject ApplicationDbContext Db
 
-<PageTitle>Log in</PageTitle>
+<PageTitle>Log in | STRIDE</PageTitle>
 
 <h1>Log in</h1>
+
 <div class="row">
+
     <div class="col-lg-6">
+
         <section>
+
             <StatusMessage Message="@errorMessage" />
-            <EditForm EditContext="editContext" method="post" OnSubmit="LoginUser" FormName="login">
+
+            <EditForm EditContext="editContext"
+                      method="post"
+                      OnSubmit="LoginUser"
+                      FormName="login">
+
                 <DataAnnotationsValidator />
+
                 <h2>Use a local account to log in.</h2>
+
                 <hr />
-                <ValidationSummary class="text-danger" role="alert" />
+
+                <ValidationSummary class="text-danger"
+                                   role="alert" />
+
+
+                <!-- EMAIL ADDRESS -->
+
                 <div class="form-floating mb-3">
-                    <InputText @bind-Value="Input.Email" id="Input.Email" class="form-control" autocomplete="username webauthn" aria-required="true" placeholder="name@example.com" />
-                    <label for="Input.Email" class="form-label">Email</label>
-                    <ValidationMessage For="() => Input.Email" class="text-danger" />
-                </div>
-                <div class="form-floating mb-3">
-                    <InputText type="password" @bind-Value="Input.Password" id="Input.Password" class="form-control" autocomplete="current-password" aria-required="true" placeholder="password" />
-                    <label for="Input.Password" class="form-label">Password</label>
-                    <ValidationMessage For="() => Input.Password" class="text-danger" />
-                </div>
-                <div class="checkbox mb-3">
-                    <label class="form-label">
-                        <InputCheckbox @bind-Value="Input.RememberMe" class="darker-border-checkbox form-check-input" />
-                        Remember me
+
+                    <InputText @bind-Value="Input.Email"
+                               id="Input.Email"
+                               class="form-control"
+                               autocomplete="username webauthn"
+                               aria-required="true"
+                               placeholder="name@example.com" />
+
+                    <label for="Input.Email" class="form-label">
+                        Email
                     </label>
+
+                    <ValidationMessage For="() => Input.Email"
+                                       class="text-danger" />
+
                 </div>
+
+
+                <!-- PASSWORD -->
+
+                <div class="form-floating mb-3">
+
+                    <InputText type="password"
+                               @bind-Value="Input.Password"
+                               id="Input.Password"
+                               class="form-control"
+                               autocomplete="current-password"
+                               aria-required="true"
+                               placeholder="password" />
+
+                    <label for="Input.Password" class="form-label">
+                        Password
+                    </label>
+
+                    <ValidationMessage For="() => Input.Password"
+                                       class="text-danger" />
+
+                </div>
+
+
+                <!-- REMEMBER ME -->
+
+                <div class="checkbox mb-3">
+
+                    <label class="form-label">
+
+                        <InputCheckbox @bind-Value="Input.RememberMe"
+                                       class="darker-border-checkbox form-check-input" />
+
+                        Remember me
+
+                    </label>
+
+                </div>
+
+
+                <!-- LOGIN BUTTON -->
+
                 <div>
-                    <button type="submit" class="w-100 btn btn-lg btn-primary">Log in</button>
+
+                    <button type="submit"
+                            class="w-100 btn btn-lg btn-primary">
+
+                        Log in
+
+                    </button>
+
                 </div>
+
                 <hr />
+
+
+                <!-- PASSKEY LOGIN -->
+
                 <div class="d-flex flex-column">
-                    <span class="text-secondary mx-auto mt-2">OR</span>
-                    <PasskeySubmit Operation="PasskeyOperation.Request" Name="Input.Passkey" EmailName="Input.Email" class="btn btn-link mx-auto">Log in with a passkey</PasskeySubmit>
+
+                    <span class="text-secondary mx-auto mt-2">
+                        OR
+                    </span>
+
+                    <PasskeySubmit Operation="PasskeyOperation.Request"
+                                   Name="Input.Passkey"
+                                   EmailName="Input.Email"
+                                   class="btn btn-link mx-auto">
+
+                        Log in with a passkey
+
+                    </PasskeySubmit>
+
                 </div>
+
                 <hr />
+
+
+                <!-- ACCOUNT OPTIONS -->
+
                 <div>
+
                     <p>
-                        <a href="Account/ForgotPassword">Forgot your password?</a>
+
+                        <a href="/account-recovery">
+                            Forgot your password?
+                        </a>
+
                     </p>
+
                     <p>
-                        <a href="@(NavigationManager.GetUriWithQueryParameters("Account/Register", new Dictionary<string, object?> { ["ReturnUrl"] = ReturnUrl }))">Register as a new user</a>
+
+                        <a href="@(NavigationManager.GetUriWithQueryParameters(
+                            "Account/Register",
+                            new Dictionary<string, object?>
+                            {
+                                ["ReturnUrl"] = ReturnUrl
+                            }))">
+
+                            Register as a new user
+
+                        </a>
+
                     </p>
+
                     <p>
-                        <a href="Account/ResendEmailConfirmation">Resend email confirmation</a>
+
+                        <a href="Account/ResendEmailConfirmation">
+                            Resend email confirmation
+                        </a>
+
                     </p>
+
                 </div>
+
             </EditForm>
+
         </section>
+
     </div>
+
+
+    <!-- EXTERNAL LOGIN -->
+
     <div class="col-lg-4 col-lg-offset-2">
+
         <section>
+
             <h3>Use another service to log in.</h3>
+
             <hr />
+
             <ExternalLoginPicker />
+
         </section>
+
     </div>
+
 </div>
 
+
 @code {
+
+    // ==================================================
+    // COMPONENT VARIABLES
+    // ==================================================
+
     private string? errorMessage;
+
     private EditContext editContext = default!;
+
 
     [CascadingParameter]
     private HttpContext HttpContext { get; set; } = default!;
 
+
     [SupplyParameterFromForm]
     private InputModel Input { get; set; } = default!;
 
+
     [SupplyParameterFromQuery]
     private string? ReturnUrl { get; set; }
+
+
+    // ==================================================
+    // INITIALIZE LOGIN PAGE
+    // ==================================================
 
     protected override async Task OnInitializedAsync()
     {
@@ -92,59 +237,230 @@
 
         if (HttpMethods.IsGet(HttpContext.Request.Method))
         {
-            // Clear the existing external cookie to ensure a clean login process
-            await HttpContext.SignOutAsync(IdentityConstants.ExternalScheme);
+            await HttpContext.SignOutAsync(
+                IdentityConstants.ExternalScheme);
         }
     }
+
+
+    // ==================================================
+    // LOGIN USER
+    // ==================================================
 
     public async Task LoginUser()
     {
         if (!string.IsNullOrEmpty(Input.Passkey?.Error))
         {
-            errorMessage = $"Error: {Input.Passkey.Error}";
+            errorMessage =
+                $"Error: {Input.Passkey.Error}";
+
             return;
         }
 
         SignInResult result;
-        if (!string.IsNullOrEmpty(Input.Passkey?.CredentialJson))
+
+
+        // ==============================================
+        // PASSKEY AUTHENTICATION
+        // ==============================================
+
+        if (!string.IsNullOrEmpty(
+            Input.Passkey?.CredentialJson))
         {
-            // When performing passkey sign-in, don't perform form validation.
-            result = await SignInManager.PasskeySignInAsync(Input.Passkey.CredentialJson);
+            result = await SignInManager.PasskeySignInAsync(
+                Input.Passkey.CredentialJson);
         }
+
+
+        // ==============================================
+        // PASSWORD AUTHENTICATION
+        // ==============================================
+
         else
         {
-            // If doing a password sign-in, validate the form.
             if (!editContext.Validate())
             {
                 return;
             }
 
-            // This doesn't count login failures towards account lockout
-            // To enable password failures to trigger account lockout, set lockoutOnFailure: true
-            result = await SignInManager.PasswordSignInAsync(Input.Email, Input.Password, Input.RememberMe, lockoutOnFailure: false);
+            result = await SignInManager.PasswordSignInAsync(
+
+                Input.Email,
+
+                Input.Password,
+
+                Input.RememberMe,
+
+                lockoutOnFailure: false);
         }
+
+
+        // ==============================================
+        // SUCCESSFUL LOGIN
+        // ==============================================
 
         if (result.Succeeded)
         {
             Logger.LogInformation("User logged in.");
-            RedirectManager.RedirectTo(ReturnUrl);
+
+            // Retrieve the actual authenticated account.
+
+            var user = await UserManager.GetUserAsync(
+                HttpContext.User);
+
+
+            // Determine the appropriate destination.
+
+            var destination =
+                await GetLoginDestinationAsync(user);
+
+
+            // Redirect according to account role.
+
+            RedirectManager.RedirectTo(destination);
+
+            return;
         }
+
+
+        // ==============================================
+        // TWO-FACTOR AUTHENTICATION
+        // ==============================================
+
         else if (result.RequiresTwoFactor)
         {
+            var user = await SignInManager
+                .GetTwoFactorAuthenticationUserAsync();
+
+            var destination =
+                await GetLoginDestinationAsync(user);
+
             RedirectManager.RedirectTo(
+
                 "Account/LoginWith2fa",
-                new() { ["returnUrl"] = ReturnUrl, ["rememberMe"] = Input.RememberMe });
+
+                new()
+                {
+                    ["returnUrl"] = destination,
+
+                    ["rememberMe"] = Input.RememberMe
+                });
+
+            return;
         }
+
+
+        // ==============================================
+        // ACCOUNT LOCKOUT
+        // ==============================================
+
         else if (result.IsLockedOut)
         {
-            Logger.LogWarning("User account locked out.");
-            RedirectManager.RedirectTo("Account/Lockout");
+            Logger.LogWarning(
+                "User account locked out.");
+
+            RedirectManager.RedirectTo(
+                "Account/Lockout");
+
+            return;
         }
+
+
+        // ==============================================
+        // INVALID LOGIN
+        // ==============================================
+
         else
         {
-            errorMessage = "Error: Invalid login attempt.";
+            errorMessage =
+                "Error: Invalid login attempt.";
         }
     }
+
+
+    // ==================================================
+    // ROLE-BASED LOGIN REDIRECTION - VERSION 2
+    // ==================================================
+
+    private async Task<string?> GetLoginDestinationAsync(
+        ApplicationUser? user)
+    {
+        if (user is null)
+        {
+            return ReturnUrl;
+        }
+
+
+        // ==============================================
+        // ADMINISTRATOR
+        // ==============================================
+
+        if (await UserManager.IsInRoleAsync(user, "Admin"))
+        {
+            return ReturnUrl ?? "/";
+        }
+
+
+        // ==============================================
+        // RETRIEVE TEACHER PROFILE
+        // ==============================================
+
+        var teacherProfile = await Db.TeacherProfiles
+
+            .AsNoTracking()
+
+            .Include(t => t.Department)
+
+                .ThenInclude(d => d.College)
+
+            .FirstOrDefaultAsync(t =>
+                t.UserId == user.Id);
+
+
+        // ==============================================
+        // APPROVED TEACHER
+        // ==============================================
+
+        if (teacherProfile is not null)
+        {
+            bool hasTeacherRole =
+                await UserManager.IsInRoleAsync(
+                    user,
+                    "Teacher");
+
+            if (hasTeacherRole &&
+
+                user.EmailConfirmed &&
+
+                teacherProfile.ApprovalStatus ==
+                    TeacherApprovalStatus.Approved &&
+
+                teacherProfile.Department.IsActive &&
+
+                teacherProfile.Department.College.IsActive)
+            {
+                return "/teacher/dashboard";
+            }
+
+
+            // Pending, rejected, suspended, or inactive
+            // teachers are not redirected to the dashboard.
+
+            return "/";
+        }
+
+
+        // ==============================================
+        // STUDENT, SCORER AND OTHER EXISTING ACCOUNTS
+        // ==============================================
+
+        return ReturnUrl ?? "/";
+    }
+
+
+    // ==================================================
+    // LOGIN INPUT MODEL
+    // ==================================================
 
     private sealed class InputModel
     {
@@ -152,12 +468,15 @@
         [EmailAddress]
         public string Email { get; set; } = "";
 
+
         [Required]
         [DataType(DataType.Password)]
         public string Password { get; set; } = "";
 
+
         [Display(Name = "Remember me?")]
         public bool RememberMe { get; set; }
+
 
         public PasskeyInputModel? Passkey { get; set; }
     }

@@ -1,0 +1,1131 @@
+@page "/teacher/subjects"
+@rendermode InteractiveServer
+
+@using System.ComponentModel.DataAnnotations
+@using System.Security.Claims
+@using System.Globalization
+@using System.Linq
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
+
+@attribute [Authorize(Roles = "Teacher")]
+
+@inject IServiceScopeFactory ScopeFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Subject Catalog | STRIDE</PageTitle>
+
+<h3>Subject Catalog</h3>
+
+<p class="text-muted">
+    Select an approved subject and create your class offering.
+</p>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        @message
+    </div>
+}
+
+@if (loading)
+{
+    <p>Loading subject catalog...</p>
+}
+else if (!approvedTeacher)
+{
+    <div class="alert alert-warning">
+        An approved teacher profile is required.
+    </div>
+}
+else if (subjects.Count == 0)
+{
+    <div class="alert alert-info">
+        No approved subjects are available for your department.
+    </div>
+}
+else
+{
+    <!-- ================================================== -->
+    <!-- CREATE CLASS OFFERING -->
+    <!-- ================================================== -->
+
+    <div class="card mb-4">
+
+        <div class="card-header">
+            <strong>Create Class Offering</strong>
+        </div>
+
+        <div class="card-body">
+
+            <EditForm Model="form"
+                      OnValidSubmit="CreateOfferingAsync"
+                      FormName="teacher-offering-form">
+
+                <DataAnnotationsValidator />
+                <ValidationSummary />
+
+                <fieldset disabled="@busy">
+
+                    <!-- SUBJECT -->
+
+                    <div class="mb-3">
+
+                        <label class="form-label">
+                            Subject
+                        </label>
+
+                        <InputSelect class="form-select"
+                                     @bind-Value="form.SubjectId">
+
+                            <option value="0">
+                                -- Select Subject --
+                            </option>
+
+                            @foreach (var subject in subjects)
+                            {
+                                <option value="@subject.SubjectCatalogId">
+                                    @SubjectLabel(subject)
+                                </option>
+                            }
+
+                        </InputSelect>
+
+                    </div>
+
+
+                    <!-- SCHOOL YEAR AND TERM -->
+
+                    <div class="row">
+
+                        <div class="col-md-6 mb-3">
+
+                            <label class="form-label">
+                                School Year
+                            </label>
+
+                            <div class="d-flex align-items-center gap-2">
+
+                                <InputSelect class="form-select"
+                                             @bind-Value="form.StartYear">
+
+                                    <option value="">
+                                        -- Start Year --
+                                    </option>
+
+                                    @foreach (var year in StartYearOptions)
+                                    {
+                                        <option value="@year">
+                                            @year
+                                        </option>
+                                    }
+
+                                </InputSelect>
+
+                                <span>–</span>
+
+                                <InputSelect class="form-select"
+                                             @bind-Value="form.EndYear">
+
+                                    <option value="">
+                                        -- End Year --
+                                    </option>
+
+                                    @foreach (var year in EndYearOptions)
+                                    {
+                                        <option value="@year">
+                                            @year
+                                        </option>
+                                    }
+
+                                </InputSelect>
+
+                            </div>
+
+                            @if (form.StartYear.HasValue &&
+                                 form.EndYear.HasValue &&
+                                 !IsSchoolYearValid)
+                            {
+                                <div class="text-danger mt-1">
+
+                                    The ending year must be exactly
+                                    one year after the starting year.
+
+                                </div>
+                            }
+
+                        </div>
+
+                        <div class="col-md-6 mb-3">
+
+                            <label class="form-label">
+                                Term
+                            </label>
+
+                            <InputSelect class="form-select"
+                                         @bind-Value="form.Term">
+
+                                <option value="">
+                                    -- Select Term --
+                                </option>
+
+                                @foreach (var term in TermOptions)
+                                {
+                                    <option value="@term">
+                                        @term
+                                    </option>
+                                }
+
+                            </InputSelect>
+
+                        </div>
+
+                    </div>
+
+
+                    <!-- SECTION AND CLASS TYPE -->
+
+                    <div class="row">
+
+                        <div class="col-md-6 mb-3">
+
+                            <label class="form-label">
+                                Course, Year and Section
+                            </label>
+
+                            <InputText class="form-control"
+                                       placeholder="e.g., BETET-3A-M"
+                                       @bind-Value="form.Section" />
+
+                        </div>
+
+                        <div class="col-md-6 mb-3">
+
+                            <label class="form-label">
+                                Class Type
+                            </label>
+
+                            <InputSelect class="form-select"
+                                         @bind-Value="form.ClassType">
+
+                                <option value="@ClassType.Lecture">
+                                    Lecture
+                                </option>
+
+                                <option value="@ClassType.Laboratory">
+                                    Laboratory
+                                </option>
+
+                            </InputSelect>
+
+                        </div>
+
+                    </div>
+
+
+                    <!-- ================================================== -->
+                    <!-- CLASS DAY SELECTION GRID -->
+                    <!-- ================================================== -->
+
+                    <div class="mb-4">
+
+                        <label class="form-label">
+                            Class Days
+                        </label>
+
+                        <div class="text-muted small mb-2">
+                            Click one or more days to select
+                            your class schedule.
+                        </div>
+
+                        <div style="display: grid;
+                            grid-template-columns:
+                            repeat(auto-fit, minmax(100px, 1fr));
+                            gap: 8px;">
+
+                            @foreach (var day in DayOptions)
+                            {
+                                <button type="button"
+                                        class="btn @(selectedDays.Contains(day.Code)
+                                            ? "btn-primary"
+                                            : "btn-outline-secondary")"
+                                        style="min-height: 45px;"
+                                        aria-pressed="@(selectedDays.Contains(day.Code)
+                                            ? "true"
+                                            : "false")"
+                                        @onclick="() => ToggleDay(day.Code)">
+
+                                    @day.Name
+
+                                </button>
+                            }
+
+                        </div>
+
+                        @if (selectedDays.Count > 0)
+                        {
+                            <div class="d-flex align-items-center gap-2 mt-3">
+
+                                <strong>
+                                    Selected Schedule:
+                                </strong>
+
+                                <span class="badge bg-primary fs-6">
+
+                                    @DaySchedule
+
+                                </span>
+
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-secondary ms-2"
+                                        @onclick="ClearDays">
+
+                                    Clear Selection
+
+                                </button>
+
+                            </div>
+                        }
+
+                    </div>
+
+
+                    <!-- ================================================== -->
+                    <!-- START AND END TIME -->
+                    <!-- ================================================== -->
+
+                    <div class="row">
+
+                        <div class="col-md-6 mb-3">
+
+                            <label class="form-label">
+                                Start Time
+                            </label>
+
+                            <InputSelect class="form-select"
+                                         @bind-Value="form.StartMinutes">
+
+                                <option value="">
+                                    -- Select Start Time --
+                                </option>
+
+                                @foreach (var minutes in TimeOptions)
+                                {
+                                    <option value="@minutes">
+                                        @TimeLabel(minutes)
+                                    </option>
+                                }
+
+                            </InputSelect>
+
+                        </div>
+
+                        <div class="col-md-6 mb-3">
+
+                            <label class="form-label">
+                                End Time
+                            </label>
+
+                            <InputSelect class="form-select"
+                                         @bind-Value="form.EndMinutes">
+
+                                <option value="">
+                                    -- Select End Time --
+                                </option>
+
+                                @foreach (var minutes in TimeOptions)
+                                {
+                                    <option value="@minutes">
+                                        @TimeLabel(minutes)
+                                    </option>
+                                }
+
+                            </InputSelect>
+
+                        </div>
+
+                    </div>
+
+                    @if (form.StartMinutes.HasValue &&
+                         form.EndMinutes.HasValue &&
+                         !IsTimeRangeValid)
+                    {
+                        <div class="alert alert-danger">
+
+                            End time must be later than start time.
+
+                        </div>
+                    }
+
+
+                    <!-- ================================================== -->
+                    <!-- SCHEDULE PREVIEW -->
+                    <!-- ================================================== -->
+                    @if (selectedDays.Count > 0 &&
+                                             IsSchoolYearValid &&
+                                             IsTimeRangeValid)
+                    {
+                        <div class="alert alert-info">
+
+                            <strong>Schedule Summary</strong>
+
+                            <div class="mt-2">
+
+                                <strong>School Year:</strong>
+
+                                @($"{form.StartYear}-{form.EndYear}")
+
+                            </div>
+
+                            <div>
+
+                                <strong>Days:</strong>
+
+                                @DaySchedule
+
+                            </div>
+
+                            <div>
+
+                                <strong>Time:</strong>
+
+                                @TimeLabel(form.StartMinutes.GetValueOrDefault())
+
+                                –
+
+                                @TimeLabel(form.EndMinutes.GetValueOrDefault())
+
+                            </div>
+
+                            <div>
+
+                                <strong>Duration:</strong>
+
+                                @ClassDuration hours
+
+                            </div>
+
+                        </div>
+                    }
+
+
+                    <!-- CREATE CLASS OFFERING BUTTON -->
+
+                    <button type="submit"
+                            class="btn btn-primary">
+
+                        @(busy
+                            ? "Creating..."
+                            : "Create Class Offering")
+
+                    </button>
+
+                </fieldset>
+
+            </EditForm>
+
+        </div>
+
+    </div>
+
+
+    <!-- ================================================== -->
+    <!-- AVAILABLE SUBJECTS -->
+    <!-- ================================================== -->
+
+    <div class="card">
+
+        <div class="card-header">
+
+            <strong>
+                Available Subjects (@subjects.Count)
+            </strong>
+
+        </div>
+
+        <div class="table-responsive">
+
+            <table class="table table-hover mb-0">
+
+                <thead class="table-light">
+
+                    <tr>
+                        <th>Subject Code</th>
+                        <th>Subject Title</th>
+                        <th>Program</th>
+                        <th>Curriculum</th>
+                        <th>Year Level</th>
+                        <th>Semester</th>
+                        <th>Units</th>
+                        
+                    </tr>
+
+                </thead>
+
+                <tbody>
+
+                    @foreach (var subject in subjects)
+                    {
+                        <tr @key="subject.SubjectCatalogId">
+
+                            <td>@subject.SubjectCode</td>
+
+                            <td>@subject.SubjectTitle</td>
+
+                            <td>
+                                @(subject.CurriculumVersion?
+                                    .AcademicProgram.Code
+                                    ?? subject.Program
+                                    ?? "Not specified")
+                            </td>
+
+                            <td>
+                                @(subject.CurriculumVersion?.Code
+                                    ?? "Legacy")
+                            </td>
+
+                            <td>
+                                @(subject.YearLevel ?? "Not specified")
+                            </td>
+
+                            <td>
+                                @(subject.Semester ?? "Not specified")
+                            </td>
+
+                            <td>@subject.Units</td>
+
+                        </tr>
+                    }
+
+                </tbody>
+
+            </table>
+
+        </div>
+
+    </div>
+}
+
+@code {
+
+    private List<SubjectCatalog> subjects = new();
+
+    private OfferingInput form = new();
+
+    private bool loading = true;
+
+    private bool busy;
+
+    private bool approvedTeacher;
+
+    private bool isError;
+
+    private string? message;
+
+
+    // ==================================================
+    // SCHOOL YEAR OPTIONS
+    // ==================================================
+
+    private static readonly int[] StartYearOptions =
+        Enumerable.Range(2020, 20).ToArray();
+
+    private static readonly int[] EndYearOptions =
+        Enumerable.Range(2021, 20).ToArray();
+
+
+    // ==================================================
+    // TERM OPTIONS
+    // ==================================================
+
+    private static readonly string[] TermOptions =
+    [
+        "1st Semester",
+        "2nd Semester",
+        "3rd Semester",
+        "4th Semester",
+        "Midyear"
+    ];
+
+
+    // ==================================================
+    // DAY OPTIONS
+    // ==================================================
+
+    private static readonly (string Name, string Code)[] DayOptions =
+    [
+        ("Monday", "M"),
+        ("Tuesday", "T"),
+        ("Wednesday", "W"),
+        ("Thursday", "Th"),
+        ("Friday", "F"),
+        ("Saturday", "S"),
+        ("Sunday", "Sn")
+    ];
+
+    private readonly HashSet<string> selectedDays = new();
+
+
+    // Generate day schedule in chronological order.
+    // Example: Tuesday, Thursday, Saturday = TThS
+
+    private string DaySchedule =>
+        selectedDays.Count == 1
+
+            ? DayOptions
+                .First(day => selectedDays.Contains(day.Code))
+                .Name
+
+            : string.Concat(
+                DayOptions
+                    .Where(day => selectedDays.Contains(day.Code))
+                    .Select(day => day.Code));
+
+
+    // ==================================================
+    // TIME OPTIONS
+    // 6:00 AM TO 10:00 PM
+    // 30-MINUTE INCREMENTS
+    // ==================================================
+
+    private static readonly int[] TimeOptions =
+        Enumerable.Range(0, 33)
+            .Select(i => 360 + (i * 30))
+            .ToArray();
+
+
+    // ==================================================
+    // SCHOOL YEAR VALIDATION
+    // ==================================================
+
+    private bool IsSchoolYearValid =>
+
+        form.StartYear is int startYear &&
+
+        form.EndYear is int endYear &&
+
+        StartYearOptions.Contains(startYear) &&
+
+        EndYearOptions.Contains(endYear) &&
+
+        endYear == startYear + 1;
+
+
+    // ==================================================
+    // TIME RANGE VALIDATION
+    // ==================================================
+
+    private bool IsTimeRangeValid =>
+
+        form.StartMinutes is int startMinutes &&
+
+        form.EndMinutes is int endMinutes &&
+
+        TimeOptions.Contains(startMinutes) &&
+
+        TimeOptions.Contains(endMinutes) &&
+
+        endMinutes > startMinutes;
+
+
+    // ==================================================
+    // CLASS DURATION IN HOURS
+    // ==================================================
+
+    private decimal ClassDuration =>
+        IsTimeRangeValid
+
+            ? (form.EndMinutes.GetValueOrDefault() -
+               form.StartMinutes.GetValueOrDefault()) / 60m
+
+            : 0m;
+
+
+    // ==================================================
+    // FORMAT TIME
+    // ==================================================
+
+    private static string TimeLabel(int minutes)
+    {
+        var time = TimeOnly.FromTimeSpan(
+            TimeSpan.FromMinutes(minutes));
+
+        return time.ToString(
+            "h:mm tt",
+            CultureInfo.InvariantCulture);
+    }
+
+
+    // ==================================================
+    // TOGGLE DAY SELECTION
+    // ==================================================
+
+    private void ToggleDay(string code)
+    {
+        if (!DayOptions.Any(day => day.Code == code))
+            return;
+
+        if (selectedDays.Contains(code))
+        {
+            selectedDays.Remove(code);
+        }
+        else
+        {
+            selectedDays.Add(code);
+        }
+    }
+
+
+    // ==================================================
+    // CLEAR DAY SELECTION
+    // ==================================================
+
+    private void ClearDays()
+    {
+        selectedDays.Clear();
+    }
+
+
+    // ==================================================
+    // LOAD SUBJECT CATALOG
+    // ==================================================
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            var teacher = await GetApprovedTeacherAsync(db);
+
+            if (teacher is null)
+                return;
+
+            approvedTeacher = true;
+
+            subjects = await EligibleSubjects(
+                    db, teacher.DepartmentId)
+                .AsNoTracking()
+                .Include(s => s.CurriculumVersion)
+                    .ThenInclude(c => c!.AcademicProgram)
+                .OrderBy(s => s.SubjectCode)
+                .ThenBy(s => s.SubjectTitle)
+                .ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger(
+                "TeacherSubjectCatalog")
+                .LogError(ex, "Unable to load subject catalog.");
+
+            ShowMessage(
+                "Unable to load the subject catalog.",
+                true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+
+    // ==================================================
+    // IDENTIFY APPROVED TEACHER
+    // ==================================================
+
+    private async Task<TeacherProfile?>
+        GetApprovedTeacherAsync(ApplicationDbContext db)
+    {
+        var authState =
+            await AuthStateProvider.GetAuthenticationStateAsync();
+
+        var user = authState.User;
+
+        if (!user.IsInRole("Teacher"))
+            return null;
+
+        var userId =
+            user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        if (string.IsNullOrWhiteSpace(userId))
+            return null;
+
+        return await db.TeacherProfiles
+            .AsNoTracking()
+            .SingleOrDefaultAsync(t =>
+
+                t.UserId == userId &&
+
+                t.ApprovalStatus ==
+                    TeacherApprovalStatus.Approved &&
+
+                t.Department.IsActive &&
+
+                db.Colleges.Any(c =>
+                    c.Id == t.Department.CollegeId &&
+                    c.IsActive));
+    }
+
+
+    // ==================================================
+    // FILTER ELIGIBLE SUBJECTS
+    // ==================================================
+
+    private IQueryable<SubjectCatalog> EligibleSubjects(
+        ApplicationDbContext db,
+        int departmentId)
+    {
+        return db.SubjectCatalogs.Where(s =>
+
+            s.IsActive &&
+
+            s.ApprovalStatus ==
+                SubjectApprovalStatus.Approved &&
+
+            (
+                (
+                    s.CurriculumVersion != null &&
+
+                    s.CurriculumVersion.IsActive &&
+
+                    s.CurriculumVersion.AcademicProgram.IsActive &&
+
+                    s.CurriculumVersion.AcademicProgram.DepartmentId
+                        == departmentId
+                )
+
+                ||
+
+                (
+                    s.CurriculumVersionId == null &&
+                    s.DepartmentId == departmentId
+                )
+            )
+        );
+    }
+
+
+    // ==================================================
+    // SELECT SUBJECT
+    // ==================================================
+
+
+    // ==================================================
+    // FORMAT SUBJECT LABEL
+    // ==================================================
+
+    private static string SubjectLabel(SubjectCatalog subject)
+    {
+        var program =
+            subject.CurriculumVersion?.AcademicProgram.Code
+            ?? subject.Program
+            ?? "Legacy";
+
+        return $"{subject.SubjectCode} - " +
+               $"{subject.SubjectTitle} ({program})";
+    }
+
+
+    // ==================================================
+    // CREATE CLASS OFFERING
+    // ==================================================
+
+    private async Task CreateOfferingAsync()
+    {
+        if (busy)
+            return;
+
+        busy = true;
+
+        message = null;
+
+        try
+        {
+            // Validate school year.
+
+            if (!IsSchoolYearValid)
+            {
+                ShowMessage(
+                    "The ending year must be exactly one year " +
+                    "after the starting year.",
+                    true);
+
+                return;
+            }
+
+
+            // Validate selected term.
+
+            if (!TermOptions.Contains(form.Term))
+            {
+                ShowMessage(
+                    "Please select a valid semester.",
+                    true);
+
+                return;
+            }
+
+
+            // Validate class section.
+
+            var section =
+                form.Section.Trim().ToUpperInvariant();
+
+            if (string.IsNullOrWhiteSpace(section))
+            {
+                ShowMessage(
+                    "Course, year and section are required.",
+                    true);
+
+                return;
+            }
+
+
+            // Validate class type.
+
+            if (!Enum.IsDefined(form.ClassType))
+            {
+                ShowMessage(
+                    "Please select a valid class type.",
+                    true);
+
+                return;
+            }
+
+
+            // Validate selected days.
+
+            if (selectedDays.Count == 0)
+            {
+                ShowMessage(
+                    "Please select at least one class day.",
+                    true);
+
+                return;
+            }
+
+
+            // Validate time range.
+
+            if (!IsTimeRangeValid)
+            {
+                ShowMessage(
+                    "End time must be later than start time.",
+                    true);
+
+                return;
+            }
+
+
+            // Prepare standardized school year and schedule.
+
+            var schoolYear =
+                $"{form.StartYear.GetValueOrDefault():D4}-" +
+                $"{form.EndYear.GetValueOrDefault():D4}";
+
+            var term = form.Term;
+
+            var days = DaySchedule;
+
+            var time =
+                $"{TimeLabel(form.StartMinutes.GetValueOrDefault())} - " +
+                $"{TimeLabel(form.EndMinutes.GetValueOrDefault())}";
+
+
+            // Establish database connection.
+
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+
+            // Verify teacher ownership and approval.
+
+            var teacher = await GetApprovedTeacherAsync(db);
+
+            if (teacher is null)
+            {
+                approvedTeacher = false;
+
+                ShowMessage(
+                    "Your teacher account is not approved or available.",
+                    true);
+
+                return;
+            }
+
+
+            // Verify selected subject.
+
+            var subject = await EligibleSubjects(
+                    db, teacher.DepartmentId)
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s =>
+                    s.SubjectCatalogId == form.SubjectId);
+
+            if (subject is null)
+            {
+                ShowMessage(
+                    "The selected subject is not available.",
+                    true);
+
+                return;
+            }
+
+
+            // Prevent duplicate teacher-owned class offerings.
+
+            var duplicate = await db.ClassOfferings.AnyAsync(o =>
+
+                o.TeacherProfileId == teacher.Id &&
+
+                (
+                    o.SubjectCatalogId == subject.SubjectCatalogId
+
+                    ||
+
+                    (
+                        o.SubjectCatalogId == null &&
+                        o.SubjectCode == subject.SubjectCode
+                    )
+                ) &&
+
+                o.SchoolYear == schoolYear &&
+
+                o.Term == term &&
+
+                o.CourseYearSection == section &&
+
+                o.ClassType == form.ClassType
+            );
+
+            if (duplicate)
+            {
+                ShowMessage(
+                    "You already have this class offering.",
+                    true);
+
+                return;
+            }
+
+
+            // Create the class offering.
+
+            var offering = new ClassOffering
+            {
+                TeacherProfileId = teacher.Id,
+
+                SubjectCatalogId = subject.SubjectCatalogId,
+
+                SubjectCode = subject.SubjectCode,
+
+                SubjectTitle = subject.SubjectTitle,
+
+                Units = subject.Units,
+
+                SchoolYear = schoolYear,
+
+                Term = term,
+
+                CourseYearSection = section,
+
+                ClassType = form.ClassType,
+
+                Days = days,
+
+                Time = time
+            };
+
+            db.ClassOfferings.Add(offering);
+
+            await db.SaveChangesAsync();
+
+
+            // Reset class-specific inputs.
+
+            form.Section = string.Empty;
+
+            form.StartMinutes = null;
+
+            form.EndMinutes = null;
+
+            selectedDays.Clear();
+
+            ShowMessage(
+                "Class offering successfully created.",
+                false);
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger(
+                "TeacherSubjectCatalog")
+                .LogError(ex, "Unable to create class offering.");
+
+            ShowMessage(
+                "Unable to create the class offering.",
+                true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+
+    // ==================================================
+    // STATUS MESSAGE
+    // ==================================================
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+
+        isError = error;
+    }
+
+
+    // ==================================================
+    // FORM INPUT MODEL
+    // ==================================================
+
+    private sealed class OfferingInput
+    {
+        [Range(1, int.MaxValue,
+            ErrorMessage = "Please select a subject.")]
+        public int SubjectId { get; set; }
+
+        [Required(ErrorMessage = "Select a starting school year.")]
+        public int? StartYear { get; set; }
+
+        [Required(ErrorMessage = "Select an ending school year.")]
+        public int? EndYear { get; set; }
+
+        [Required(ErrorMessage = "Select a semester.")]
+        public string Term { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Enter the class section.")]
+        public string Section { get; set; } = string.Empty;
+
+        public ClassType ClassType { get; set; }
+            = ClassType.Lecture;
+
+        [Required(ErrorMessage = "Select a start time.")]
+        public int? StartMinutes { get; set; }
+
+        [Required(ErrorMessage = "Select an end time.")]
+        public int? EndMinutes { get; set; }
+    }
+}

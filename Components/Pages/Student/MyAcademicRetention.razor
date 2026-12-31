@@ -1,0 +1,95 @@
+@page "/student/academic-retention"
+@rendermode InteractiveServer
+@using GradeProgressMonitoring.Models
+@using GradeProgressMonitoring.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Logging
+@attribute [Authorize(Roles = "Student")]
+@inject TeacherAssessmentService AssessmentService
+@inject AuthenticationStateProvider AuthState
+@inject ILogger<MyAcademicRetention> Logger
+
+<PageTitle>My Academic Standing History | STRIDE</PageTitle>
+<div class="d-flex flex-wrap justify-content-between gap-2 align-items-start mb-3">
+    <div><h3>My Academic Standing History</h3><p class="text-muted mb-0">Your registrar-confirmed semester summaries and academic retention review indicators.</p></div>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="/student/academic-profile" class="btn btn-outline-secondary btn-sm">My Academic Profile</a>
+        <a href="/student/subjects" class="btn btn-outline-secondary btn-sm">My Subjects</a>
+        <button class="btn btn-outline-primary btn-sm" disabled="@loading" @onclick="LoadAsync">Refresh</button>
+    </div>
+</div>
+@if (loading) { <p role="status">Loading your verified history...</p> }
+else if (error is not null) { <div class="alert alert-warning">@error</div> }
+else if (data is not null)
+{
+    <div class="card mb-3">
+        <div class="card-body"><strong>@data.StudentName</strong><div class="text-muted">@data.StudentNumber</div></div>
+    </div>
+    @if (data.History.Count == 0)
+    {
+        <div class="alert alert-info">No verified semester information is available yet. This does not indicate that you are passing or failing. Contact your academic adviser for official standing.</div>
+    }
+    else
+    {
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">Verified semester history</div>
+            <div class="table-responsive">
+                <table class="table table-hover mb-0 align-middle">
+                    <thead><tr><th>Academic term</th><th>Enrolled units</th><th>Failed subjects</th><th>Failed units</th><th>Official standing</th><th>Advisory review</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in data.History)
+                        {
+                            <tr>
+                                <td><strong>@AcademicRetentionRules.YearLabel(row.SchoolYearStart)</strong><div>@row.Term</div><small class="text-muted">Verified @row.VerifiedOn.ToString("yyyy-MM-dd")</small></td>
+                                <td>@AcademicRetentionRules.Units(row.EnrolledUnits100)</td>
+                                <td>@(row.FailedSubjects?.ToString() ?? "—")</td>
+                                <td>@AcademicRetentionRules.Units(row.FailedUnits100)</td>
+                                <td><div>During: @AcademicRetentionRules.StatusLabel(row.StatusDuringTerm)</div><div>Outcome: @AcademicRetentionRules.StatusLabel(row.ConfirmedOutcome)</div></td>
+                                <td>
+                                    <strong>@AcademicRetentionRules.ReviewLabel(row.Review.Level)</strong>
+                                    <div class="small text-muted">@row.Review.Reason</div>
+                                    @if (row.OfficiallyDroppedSubjects is > 0)
+                                    { <div class="small">Officially dropped: @row.OfficiallyDroppedSubjects</div> }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+    <div class="card mb-3">
+        <div class="card-body">
+            <strong>Understanding your academic standing</strong>
+            @if (data.Policy.IsValid)
+            {
+                <ul class="mt-2 mb-2">
+                    <li>Warning review: up to @data.Policy.WarningMax final failed units.</li>
+                    <li>Probation review: above the warning threshold through @data.Policy.ProbationMax failed units.</li>
+                    <li>Dismissal review: @data.Policy.DismissalMin or more failed units, or a failure during verified probation.</li>
+                    <li>Prior warnings, prior probation, and totals between thresholds require attention to the applicable policy.</li>
+                </ul>
+                <p class="small text-muted">@(data.Policy.Reference). These are advisory interpretations, not automatic findings.</p>
+            }
+            else { <p class="text-warning">The configured thresholds need institutional review.</p> }
+            <p class="mb-1">A running grade or a What-If score is not an official failure. A blank final count means it has not been verified. If you believe a record is inaccurate, ask your adviser or the Registrar for review.</p>
+            <a href="https://www.tupcavite.edu.ph/static/pdf/tup_code.pdf#page=135" target="_blank" rel="noopener noreferrer" class="small">TUP Code of 2022 — Scholastic Delinquency and Retention Policy</a>
+        </div>
+    </div>
+}
+@code {
+    private TeacherAssessmentService.OwnRetentionData? data;
+    private bool loading = true;
+    private string? error;
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private async Task LoadAsync()
+    {
+        loading = true; error = null; data = null;
+        try { data = await AssessmentService.ReadOwnRetentionAsync((await AuthState.GetAuthenticationStateAsync()).User); }
+        catch (UnauthorizedAccessException) { error = "This academic history is not available to your account."; }
+        catch (InvalidOperationException ex) { error = ex.Message; }
+        catch (Exception ex) { Logger.LogWarning(ex, "Own academic retention history failed to load"); error = "Unable to load verified history. Please refresh later."; }
+        finally { loading = false; }
+    }
+}

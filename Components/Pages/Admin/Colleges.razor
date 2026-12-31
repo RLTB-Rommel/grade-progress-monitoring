@@ -1,0 +1,490 @@
+@page "/admin/colleges"
+
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
+
+@attribute [Authorize(Roles = "Admin")]
+@rendermode @(Microsoft.AspNetCore.Components.Web.RenderMode.InteractiveServer)
+
+@inject IServiceScopeFactory ScopeFactory
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>College Management | STRIDE</PageTitle>
+
+<h3>College Management</h3>
+
+<p class="text-muted">
+    Manage colleges registered in STRIDE.
+</p>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        @message
+    </div>
+}
+
+@* ==================================================
+   ADD / EDIT COLLEGE FORM
+   ================================================== *@
+
+<div class="card mb-4">
+
+    <div class="card-header">
+        <strong>
+            @(form.Id == 0 ? "Add College" : "Edit College")
+        </strong>
+    </div>
+
+    <div class="card-body">
+
+        <EditForm Model="@form"
+                  OnValidSubmit="SaveAsync"
+                  FormName="college-form">
+
+            <DataAnnotationsValidator />
+            <ValidationSummary />
+
+            <fieldset disabled="@busy">
+
+                <div class="mb-3">
+
+                    <label class="form-label" for="collegeCode">
+                        College Code
+                    </label>
+
+                    <InputText id="collegeCode"
+                               class="form-control"
+                               placeholder="e.g., COE"
+                               @bind-Value="form.Code" />
+
+                    <ValidationMessage For="@(() => form.Code)" />
+
+                </div>
+
+                <div class="mb-3">
+
+                    <label class="form-label" for="collegeName">
+                        College Name
+                    </label>
+
+                    <InputText id="collegeName"
+                               class="form-control"
+                               placeholder="e.g., College of Engineering"
+                               @bind-Value="form.Name" />
+
+                    <ValidationMessage For="@(() => form.Name)" />
+
+                </div>
+
+                <div class="form-check mb-3">
+
+                    <InputCheckbox id="collegeActive"
+                                   class="form-check-input"
+                                   @bind-Value="form.IsActive" />
+
+                    <label class="form-check-label"
+                           for="collegeActive">
+                        Active
+                    </label>
+
+                </div>
+
+                <button type="submit"
+                        class="btn btn-primary">
+
+                    @(busy ? "Saving..." :
+                        form.Id == 0
+                            ? "Save College"
+                            : "Update College")
+
+                </button>
+
+                <button type="button"
+                        class="btn btn-secondary ms-2"
+                        @onclick="ResetForm">
+                    Cancel
+                </button>
+
+            </fieldset>
+
+        </EditForm>
+
+    </div>
+
+</div>
+
+@* ==================================================
+   REGISTERED COLLEGES
+   ================================================== *@
+
+<div class="card">
+
+    <div class="card-header">
+        <strong>
+            Registered Colleges (@colleges.Count)
+        </strong>
+    </div>
+
+    <div class="card-body">
+
+        @if (loading)
+        {
+            <p>Loading colleges...</p>
+        }
+        else if (colleges.Count == 0)
+        {
+            <p class="text-muted">
+                No colleges have been registered yet.
+            </p>
+        }
+        else
+        {
+            <div class="table-responsive">
+
+                <table class="table table-bordered table-hover">
+
+                    <thead class="table-light">
+
+                        <tr>
+                            <th>#</th>
+                            <th>College Code</th>
+                            <th>College Name</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+
+                    </thead>
+
+                    <tbody>
+
+                        @for (int i = 0; i < colleges.Count; i++)
+                        {
+                            var college = colleges[i];
+
+                            <tr @key="college.Id">
+
+                                <td>@(i + 1)</td>
+
+                                <td>@college.Code</td>
+
+                                <td>@college.Name</td>
+
+                                <td>
+
+                                    @if (college.IsActive)
+                                    {
+                                        <span class="badge bg-success">
+                                            Active
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-secondary">
+                                            Inactive
+                                        </span>
+                                    }
+
+                                </td>
+
+                                <td>
+
+                                    @* EDIT COLLEGE BUTTON *@
+
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-primary"
+                                            disabled="@busy"
+                                            @onclick="() => EditCollege(college)">
+                                        Edit
+                                    </button>
+
+                                    @* MANAGE DEPARTMENTS BUTTON *@
+
+                                    <a href="@($"/admin/colleges/{college.Id}/departments")"
+                                       class="btn btn-sm btn-outline-success ms-1">
+                                        Departments
+                                    </a>
+
+                                </td>
+
+                            </tr>
+                        }
+
+                    </tbody>
+
+                </table>
+
+            </div>
+        }
+
+    </div>
+
+</div>
+
+@code {
+
+    // ==================================================
+    // COMPONENT VARIABLES
+    // ==================================================
+
+    private List<College> colleges = new();
+
+    private CollegeInput form = new();
+
+    private string? message;
+
+    private bool isError;
+
+    private bool busy;
+
+    private bool loading = true;
+
+
+    // ==================================================
+    // INITIALIZE PAGE
+    // ==================================================
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await LoadCollegesAsync();
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("CollegeManagement")
+                .LogError(ex, "Unable to load colleges.");
+
+            ShowMessage(
+                "Unable to load colleges.",
+                true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+
+    // ==================================================
+    // LOAD COLLEGES IN ALPHABETICAL ORDER
+    // ==================================================
+
+    private async Task LoadCollegesAsync()
+    {
+        await using var scope =
+            ScopeFactory.CreateAsyncScope();
+
+        var db = scope.ServiceProvider
+            .GetRequiredService<ApplicationDbContext>();
+
+        colleges = await db.Colleges
+            .AsNoTracking()
+            .OrderBy(c => c.Name)
+            .ThenBy(c => c.Code)
+            .ToListAsync();
+    }
+
+
+    // ==================================================
+    // SAVE OR UPDATE COLLEGE
+    // ==================================================
+
+    private async Task SaveAsync()
+    {
+        if (busy)
+            return;
+
+        busy = true;
+
+        message = null;
+
+        try
+        {
+            var code = form.Code.Trim().ToUpperInvariant();
+
+            var name = form.Name.Trim();
+
+            // Validate required fields
+
+            if (string.IsNullOrWhiteSpace(code) ||
+                string.IsNullOrWhiteSpace(name))
+            {
+                ShowMessage(
+                    "College code and name are required.",
+                    true);
+
+                return;
+            }
+
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            // Prevent duplicate college codes
+
+            bool duplicate = await db.Colleges.AnyAsync(c =>
+                c.Code == code &&
+                c.Id != form.Id);
+
+            if (duplicate)
+            {
+                ShowMessage(
+                    "This college code already exists.",
+                    true);
+
+                return;
+            }
+
+            bool isNew = form.Id == 0;
+
+            // Register new college
+
+            if (isNew)
+            {
+                var college = new College
+                {
+                    Code = code,
+                    Name = name,
+                    IsActive = form.IsActive
+                };
+
+                db.Colleges.Add(college);
+            }
+
+            // Update existing college
+
+            else
+            {
+                var college =
+                    await db.Colleges.FindAsync(form.Id);
+
+                if (college is null)
+                {
+                    ShowMessage(
+                        "College record was not found.",
+                        true);
+
+                    return;
+                }
+
+                college.Code = code;
+
+                college.Name = name;
+
+                college.IsActive = form.IsActive;
+            }
+
+            // Save database changes
+
+            await db.SaveChangesAsync();
+
+            form = new CollegeInput();
+
+            ShowMessage(
+                isNew
+                    ? "College successfully registered."
+                    : "College successfully updated.",
+                false);
+
+            // Refresh registered colleges
+
+            try
+            {
+                await LoadCollegesAsync();
+            }
+            catch (Exception ex)
+            {
+                LoggerFactory.CreateLogger("CollegeManagement")
+                    .LogError(ex, "Unable to refresh college list.");
+
+                ShowMessage(
+                    "College saved, but the list could not be refreshed. Reload the page.",
+                    true);
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("CollegeManagement")
+                .LogError(ex, "Unable to save college.");
+
+            ShowMessage(
+                "Unable to save the college. Please try again.",
+                true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+
+    // ==================================================
+    // EDIT COLLEGE
+    // ==================================================
+
+    private void EditCollege(College college)
+    {
+        form = new CollegeInput
+        {
+            Id = college.Id,
+            Code = college.Code,
+            Name = college.Name,
+            IsActive = college.IsActive
+        };
+
+        message = null;
+    }
+
+
+    // ==================================================
+    // RESET FORM
+    // ==================================================
+
+    private void ResetForm()
+    {
+        form = new CollegeInput();
+
+        message = null;
+    }
+
+
+    // ==================================================
+    // DISPLAY STATUS MESSAGE
+    // ==================================================
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+
+        isError = error;
+    }
+
+
+    // ==================================================
+    // COLLEGE INPUT MODEL
+    // ==================================================
+
+    private sealed class CollegeInput
+    {
+        public int Id { get; set; }
+
+        [Required(ErrorMessage = "College code is required.")]
+        [MaxLength(20)]
+        public string Code { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "College name is required.")]
+        [MaxLength(150)]
+        public string Name { get; set; } = string.Empty;
+
+        public bool IsActive { get; set; } = true;
+    }
+}

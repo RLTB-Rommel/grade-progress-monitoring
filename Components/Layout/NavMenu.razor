@@ -1,168 +1,515 @@
-﻿@* Components/Layout/NavMenu.razor *@
-@implements IDisposable
+@* Components/Layout/NavMenu.razor *@
+
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.AspNetCore.Components.Routing
-@inject NavigationManager NavigationManager
+@inject Microsoft.AspNetCore.Components.NavigationManager Navigation
+@implements System.IDisposable
 
-<!-- Brand row (inside the sidebar) -->
+<!-- BRAND ROW -->
+
 <div class="top-row ps-3 navbar navbar-dark">
     <div class="container-fluid">
-        <a class="navbar-brand" href="/">Grade Progress Monitoring</a>
+        <a class="navbar-brand" href="/">
+            STRIDE
+        </a>
     </div>
 </div>
 
-<!-- Menu list -->
+<!-- NAVIGATION MENU -->
+
 <div class="nav-scrollable">
     <nav class="nav flex-column">
 
-        <!-- HOME (Blazor route) -->
+        <!-- ================= HOME ================= -->
+
         <div class="nav-item px-3">
-            <NavLink class="nav-link" href="/" Match="NavLinkMatch.All">
-                <span class="bi bi-house-door-fill-nav-menu"></span>
+            <NavLink class="nav-link"
+                     href="/"
+                     Match="NavLinkMatch.All">
+
+                <span class="bi bi-house-door-fill-nav-menu">
+                </span>
+
                 Home
+
             </NavLink>
         </div>
 
         <AuthorizeView>
             <Authorized Context="authUser">
 
+                <!-- ================= ADMIN ================= -->
+
+                <AuthorizeView Roles="Admin">
+                    <Authorized>
+
+                        <div class="nav-section-label px-3 mt-3 mb-1">
+                            ADMIN
+                        </div>
+
+                        <details class="stride-nav-group" open="@(IsGroupActive("/admin/colleges", "/admin/department-heads", "/admin/college-secretaries"))">
+                            <summary class="stride-nav-summary">Institutional Management</summary>
+                            <div class="stride-nav-group-links">
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/admin/colleges"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-book-nav-menu">
+                                        </span>
+
+                                        Colleges
+
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/admin/department-heads"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-person-fill-nav-menu">
+                                        </span>
+
+                                        Department Heads
+
+                                    </NavLink>
+
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/admin/college-secretaries"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-person-fill-nav-menu">
+                                        </span>
+
+                                        College Secretaries
+
+                                    </NavLink>
+                                </div>
+                            </div>
+                        </details>
+
+                        <details class="stride-nav-group" open="@(IsGroupActive("/admin/classoffering", "/admin/subjects", "/admin/attendance-policies"))">
+                            <summary class="stride-nav-summary">Academic Management</summary>
+                            <div class="stride-nav-group-links">
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/admin/classoffering"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-kanban-nav-menu">
+                                        </span>
+
+                                        Class Offerings
+
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/admin/subjects"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-book-nav-menu">
+                                        </span>
+
+                                        Subject Catalog
+
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/admin/attendance-policies"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-book-nav-menu">
+                                        </span>
+
+                                        Attendance Policies
+
+                                    </NavLink>
+                                </div>
+                            </div>
+                        </details>
+
+                        <details class="stride-nav-group" open="@(IsGroupActive("/admin/student-academic-profiles", "/admin/student-retention", "/admin/student-residency"))">
+                            <summary class="stride-nav-summary">Student Monitoring</summary>
+                            <div class="stride-nav-group-links">
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link" href="/admin/student-academic-profiles" Match="NavLinkMatch.Prefix">
+                                        Student Academic Profiles
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center" href="/admin/student-retention" Match="NavLinkMatch.Prefix">
+                                        Student Academic Retention
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center" href="/admin/student-residency" Match="NavLinkMatch.Prefix">
+                                        Student Residency Review
+                                    </NavLink>
+                                </div>
+                            </div>
+                        </details>
+
+                        <details class="stride-nav-group" open="@(IsGroupActive("/admin/teachers", "/admin/training-directory"))">
+                            <summary class="stride-nav-summary">Faculty Management</summary>
+                            <div class="stride-nav-group-links">
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/admin/teachers"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-person-fill-nav-menu">
+                                        </span>
+
+                                        Teacher Management
+
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center" href="/admin/training-directory" Match="NavLinkMatch.Prefix">
+                                        <span class="bi bi-list-nested-nav-menu"></span>
+                                        Training Directory
+                                    </NavLink>
+                                </div>
+                            </div>
+                        </details>
+
+                        <div class="nav-item px-3">
+                            <NavLink class="nav-link nav-link-center" href="/admin/password-recovery" Match="NavLinkMatch.Prefix">
+                                Password Recovery
+                            </NavLink>
+                        </div>
+
+                    </Authorized>
+                </AuthorizeView>
+
+                <!-- ================= TEACHER ================= -->
+
+                <AuthorizeView Roles="Teacher">
+                    <Authorized>
+
+                        <div class="nav-section-label px-3 mt-3 mb-1">
+                            TEACHER
+                        </div>
+
+                        <div class="nav-item px-3">
+                            <NavLink class="nav-link nav-link-center"
+                                     href="/teacher/dashboard"
+                                     Match="NavLinkMatch.All">
+
+                                <span class="bi bi-house-door-fill-nav-menu">
+                                </span>
+
+                                Dashboard
+
+                            </NavLink>
+                        </div>
+
+                        <details class="stride-nav-group" open="@(IsGroupActive("/teacher/classofferings", "/teacher/subjects"))">
+                            <summary class="stride-nav-summary">Teaching and Classes</summary>
+                            <div class="stride-nav-group-links">
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/teacher/classofferings"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-kanban-nav-menu">
+                                        </span>
+
+                                        My Class Offerings
+
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center"
+                                             href="/teacher/subjects"
+                                             Match="NavLinkMatch.Prefix">
+
+                                        <span class="bi bi-book-nav-menu">
+                                        </span>
+
+                                        Subject Catalog
+
+                                    </NavLink>
+                                </div>
+                            </div>
+                        </details>
+
+                        <details class="stride-nav-group" open="@(IsGroupActive("/teacher/ifar", "/teacher/faculty-performance"))">
+                            <summary class="stride-nav-summary">Faculty Performance</summary>
+                            <div class="stride-nav-group-links">
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center" href="/teacher/ifar" Match="NavLinkMatch.Prefix">
+                                        <span class="bi bi-list-nested-nav-menu"></span>
+                                        Monthly IFAR
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center" href="/teacher/faculty-performance" Match="NavLinkMatch.Prefix">
+                                        <span class="bi bi-list-nested-nav-menu"></span>
+                                        Faculty Performance (IPCR)
+                                    </NavLink>
+                                </div>
+                            </div>
+                        </details>
+
+                        <details class="stride-nav-group" open="@(IsGroupActive("/teacher/faculty-profile", "/teacher/professional-development"))">
+                            <summary class="stride-nav-summary">Profile and Development</summary>
+                            <div class="stride-nav-group-links">
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center" href="/teacher/faculty-profile" Match="NavLinkMatch.Prefix">
+                                        <span class="bi bi-person-nav-menu"></span>
+                                        My Faculty Profile
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center" href="/teacher/professional-development" Match="NavLinkMatch.Prefix">
+                                        <span class="bi bi-list-nested-nav-menu"></span>
+                                        Professional Development (IDP)
+                                    </NavLink>
+                                </div>
+                            </div>
+                        </details>
+
+                    </Authorized>
+                </AuthorizeView>
+
+                <AuthorizeView Roles="Admin,DepartmentHead">
+                    <Authorized Context="strideQualityAuth">
+                        <div class="nav-item px-3">
+                            <NavLink class="nav-link nav-link-center" href="/quality/program-package" Match="NavLinkMatch.Prefix">
+                                Academic Program Quality
+                            </NavLink>
+                        </div>
+                    </Authorized>
+                </AuthorizeView>
+
+                <!-- ================= GRADING REVIEW ================= -->
+
+                <AuthorizeView Roles="DepartmentHead,CollegeSecretary">
+                    <Authorized Context="reviewerAuth">
+
+                        <div class="nav-section-label px-3 mt-3 mb-1">
+                            @(reviewerAuth.User.IsInRole("DepartmentHead")
+                                ? "DEPARTMENT HEAD"
+                                : "COLLEGE SECRETARY")
+                        </div>
+
+                        <div class="nav-item px-3">
+                            <NavLink class="nav-link nav-link-center"
+                                     href="/grading-approvals"
+                                     Match="NavLinkMatch.Prefix">
+
+                                <span class="bi bi-book-nav-menu">
+                                </span>
+
+                                Grading Approvals
+
+                            </NavLink>
+                        </div>
+
+                    </Authorized>
+                </AuthorizeView>
+
                 <!-- ================= STUDENT ================= -->
+
                 <AuthorizeView Roles="Student">
                     <Authorized>
+
                         <div class="nav-section-label px-3 mt-3 mb-1">
                             STUDENT
                         </div>
 
                         <div class="nav-item px-3">
-                            <NavLink class="nav-link" href="/student/subjects" Match="NavLinkMatch.Prefix">
-                                <span class="bi bi-journal-text-nav-menu"></span>
+                            <NavLink class="nav-link"
+                                     href="/student/subjects"
+                                     Match="NavLinkMatch.Prefix">
+
+                                <span class="bi bi-journal-text-nav-menu">
+                                </span>
+
                                 My Subjects
+
                             </NavLink>
                         </div>
 
+                        <details class="stride-nav-group" open="@(IsGroupActive("/student/academic-profile", "/student/academic-retention"))">
+                            <summary class="stride-nav-summary">Academic Records</summary>
+                            <div class="stride-nav-group-links">
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link" href="/student/academic-profile" Match="NavLinkMatch.Prefix">
+                                        My Academic Profile
+                                    </NavLink>
+                                </div>
+                                <div class="nav-item px-3">
+                                    <NavLink class="nav-link nav-link-center" href="/student/academic-retention" Match="NavLinkMatch.Prefix">
+                                        My Academic Standing
+                                    </NavLink>
+                                </div>
+                            </div>
+                        </details>
+
                         <div class="nav-item px-3">
-                            <NavLink class="nav-link" href="/student/claim" Match="NavLinkMatch.Prefix">
-                                <span class="bi bi-link-45deg-nav-menu"></span>
+                            <NavLink class="nav-link"
+                                     href="/student/claim"
+                                     Match="NavLinkMatch.Prefix">
+
+                                <span class="bi bi-link-45deg-nav-menu">
+                                </span>
+
                                 Claim Enrollment
-                            </NavLink>
-                        </div>
-                    </Authorized>
-                </AuthorizeView>
 
-                <!-- ================= ADMIN ================= -->
-                <AuthorizeView Roles="Admin">
-                    <Authorized>
-                        <div class="nav-section-label px-3 mt-3 mb-1">
-                            ADMIN
-                        </div>
-
-                        <div class="nav-item px-3">
-                            <NavLink class="nav-link nav-link-center" href="/admin/classoffering" Match="NavLinkMatch.Prefix">
-                                <span class="bi bi-kanban-nav-menu"></span>
-                                Class Offerings
                             </NavLink>
                         </div>
 
-                        <div class="nav-item px-3">
-                            <NavLink class="nav-link nav-link-center" href="/admin/subjects" Match="NavLinkMatch.Prefix">
-                                <span class="bi bi-book-nav-menu"></span>
-                                Subject Catalog
-                            </NavLink>
-                        </div>
                     </Authorized>
                 </AuthorizeView>
 
                 <!-- ================= SCORER ================= -->
+
                 <AuthorizeView Roles="Scorer">
                     <Authorized>
+
                         <div class="nav-section-label px-3 mt-3 mb-1">
                             SCORER
                         </div>
 
+                        <!-- ENCODE SCORES -->
+
                         <div class="nav-item px-3">
-                            <NavLink class="nav-link" href="/scorer/classofferings" Match="NavLinkMatch.Prefix">
-                                <span class="bi bi-pencil-square-nav-menu"></span>
+                            <NavLink class="nav-link"
+                                     href="/scorer/classofferings"
+                                     Match="NavLinkMatch.Prefix">
+
+                                <span class="bi bi-pencil-square-nav-menu">
+                                </span>
+
                                 Encode Scores
+
                             </NavLink>
                         </div>
+
                     </Authorized>
                 </AuthorizeView>
 
                 <!-- ================= ACCOUNT ================= -->
+
                 <div class="nav-section-label px-3 mt-3 mb-1">
                     ACCOUNT
                 </div>
 
-                <!-- Identity pages: use <a> + data-enhance-nav="false" to prevent hydration NotFound -->
+                <!-- MANAGE ACCOUNT -->
+
                 <div class="nav-item px-3">
                     <a class="nav-link nav-link-center"
                        href="/Account/Manage"
                        data-enhance-nav="false">
-                        <span class="bi bi-person-fill-nav-menu"></span>
+
+                        <span class="bi bi-person-fill-nav-menu">
+                        </span>
+
                         @(authUser.User.Identity?.Name ?? "Account")
+
                     </a>
                 </div>
 
+                <!-- LOGOUT -->
+
                 <div class="nav-item px-3">
-                    <form action="/logout" method="post" @formname="logout-form" data-enhance-nav="false">
+
+                    <form action="/logout"
+                          method="post"
+                          data-enhance="false">
+
                         <AntiforgeryToken />
-                        <input type="hidden" name="returnUrl" value="/" />
-                        <button type="submit" class="nav-link nav-link-center btn btn-link p-0 w-100">
-                            <span class="bi bi-arrow-bar-left-nav-menu"></span>
+
+                        <input type="hidden"
+                               name="returnUrl"
+                               value="/" />
+
+                        <button type="submit"
+                                class="nav-link nav-link-center btn btn-link p-0 w-100">
+
+                            <span class="bi bi-arrow-bar-left-nav-menu">
+                            </span>
+
                             Logout
+
                         </button>
+
                     </form>
+
                 </div>
 
             </Authorized>
 
+            <!-- ================= NOT AUTHORIZED ================= -->
+
             <NotAuthorized>
+
                 <div class="nav-section-label px-3 mt-3 mb-1">
                     ACCOUNT
                 </div>
+
+                <!-- REGISTER -->
 
                 <div class="nav-item px-3">
                     <a class="nav-link nav-link-center"
                        href="/Account/Register"
                        data-enhance-nav="false">
+
                         Register
+
                     </a>
                 </div>
+
+                <!-- LOGIN -->
 
                 <div class="nav-item px-3">
                     <a class="nav-link nav-link-center"
                        href="/Account/Login"
                        data-enhance-nav="false">
+
                         Login
+
                     </a>
                 </div>
+
             </NotAuthorized>
+
         </AuthorizeView>
 
     </nav>
 </div>
 
 @code {
-    private string? currentRelativePath;
-
-    // Safe return URL back to SPA route user was on (always starts with "/")
-    private string SafeReturnUrl
-        => "/" + Uri.EscapeDataString(currentRelativePath ?? string.Empty);
-
+    // Native details/summary works with static SSR as well as InteractiveServer.
+    // Open the group containing the current route on initial render; update
+    // the group when the interactive router changes location.
     protected override void OnInitialized()
     {
-        currentRelativePath = NavigationManager.ToBaseRelativePath(NavigationManager.Uri);
-        NavigationManager.LocationChanged += OnLocationChanged;
+        Navigation.LocationChanged += OnLocationChanged;
     }
 
-    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
     {
-        currentRelativePath = NavigationManager.ToBaseRelativePath(e.Location);
-        StateHasChanged();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private bool IsGroupActive(params string[] paths)
+    {
+        var current = new Uri(Navigation.Uri).AbsolutePath.TrimEnd('/');
+        return paths.Any(path =>
+            current.Equals(path, StringComparison.OrdinalIgnoreCase) ||
+            current.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase));
     }
 
     public void Dispose()
     {
-        NavigationManager.LocationChanged -= OnLocationChanged;
+        Navigation.LocationChanged -= OnLocationChanged;
     }
 }

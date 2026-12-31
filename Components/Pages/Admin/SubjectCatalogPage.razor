@@ -1,260 +1,1244 @@
-﻿@page "/admin/subjects"
+@page "/admin/subjects"
 @rendermode InteractiveServer
 
-@using Microsoft.EntityFrameworkCore
-@using Microsoft.AspNetCore.Components.Forms
 @using System.ComponentModel.DataAnnotations
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@using GradeProgressMonitoring.Data
+@using GradeProgressMonitoring.Models
 
-@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@attribute [Authorize(Roles = "Admin")]
 
-@inject GradeProgressMonitoring.Data.ApplicationDbContext Db
+@inject IServiceScopeFactory ScopeFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILoggerFactory LoggerFactory
+
+<PageTitle>Subject Catalog | STRIDE</PageTitle>
 
 <h3>Subject Catalog</h3>
 
 <p class="text-muted">
-    Manage master subjects used for class offerings.
+    Manage curriculum versions and subjects for class offerings.
 </p>
 
-<hr />
-
-<h5>Add New Subject</h5>
-
-<EditForm Model="newForm" OnValidSubmit="AddAsync">
-    <DataAnnotationsValidator />
-    <ValidationSummary />
-
-    <div style="display:grid; grid-template-columns: 1fr 2fr 1fr; gap:12px; max-width:1000px;">
-        <div>
-            <label><b>Subject Code</b></label>
-            <InputText class="form-control" @bind-Value="newForm.SubjectCode" />
-            <ValidationMessage For="@(() => newForm.SubjectCode)" />
-        </div>
-
-        <div>
-            <label><b>Subject Title</b></label>
-            <InputText class="form-control" @bind-Value="newForm.SubjectTitle" />
-            <ValidationMessage For="@(() => newForm.SubjectTitle)" />
-        </div>
-
-        <div>
-            <label><b>Units</b></label>
-            <InputNumber class="form-control" @bind-Value="newForm.Units" />
-        </div>
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="alert @(isError ? "alert-danger" : "alert-success")">
+        @message
     </div>
-
-    <div style="margin-top:10px;">
-        <button class="btn btn-primary" type="submit" disabled="@saving">
-            @(saving ? "Adding..." : "Add Subject")
-        </button>
-
-        @if (!string.IsNullOrWhiteSpace(message))
-        {
-            <span class="@messageCss" style="margin-left:10px;">@message</span>
-        }
-    </div>
-</EditForm>
-
-<hr />
-
-<h5>Subjects (@subjects.Count)</h5>
+}
 
 @if (loading)
 {
-    <p>Loading...</p>
-}
-else if (subjects.Count == 0)
-{
-    <p>No subjects yet. Add your first subject above.</p>
+    <p>Loading subject catalog...</p>
 }
 else
 {
-    <table class="table">
-        <thead>
-            <tr>
-                <th style="width:160px;">Code</th>
-                <th>Title</th>
-                <th style="width:120px;">Units</th>
-                <th style="width:120px;">Active</th>
-                <th style="width:260px;">Actions</th>
-            </tr>
-        </thead>
-        <tbody>
-            @foreach (var s in subjects)
+    <!-- CURRICULUM MANAGEMENT -->
+
+    <div class="card mb-4">
+
+        <div class="card-header">
+            <strong>Register Curriculum Version</strong>
+        </div>
+
+        <div class="card-body">
+
+            @if (programs.Count == 0)
             {
-                <tr>
-                    <td>
-                        <InputText class="form-control" @bind-Value="s.SubjectCode" />
-                    </td>
+                <div class="alert alert-warning">
+                    Register an active academic program
+                    before adding a curriculum version.
+                </div>
 
-                    <td>
-                        <InputText class="form-control" @bind-Value="s.SubjectTitle" />
-                    </td>
-
-                    <td>
-                        <InputNumber class="form-control" @bind-Value="s.Units" />
-                    </td>
-
-                    <td style="vertical-align:middle;">
-                        <InputCheckbox @bind-Value="s.IsActive" />
-                    </td>
-
-                    <td style="display:flex; gap:8px; flex-wrap:wrap;">
-                        <button class="btn btn-sm btn-success"
-                                disabled="@saving"
-                                @onclick="() => SaveRowAsync(s)">
-                            Save
-                        </button>
-
-                        <button class="btn btn-sm btn-outline-danger"
-                                disabled="@saving"
-                                @onclick="() => DeleteAsync(s.SubjectCatalogId)">
-                            Delete
-                        </button>
-                    </td>
-                </tr>
+                <a href="/admin/colleges"
+                   class="btn btn-outline-primary">
+                    Manage Colleges and Programs
+                </a>
             }
-        </tbody>
-    </table>
+            else
+            {
+                <EditForm Model="curriculumForm"
+                          OnValidSubmit="AddCurriculumAsync"
+                          FormName="curriculum-form">
+
+                    <DataAnnotationsValidator />
+                    <ValidationSummary />
+
+                    <fieldset disabled="@busy">
+
+                        <div class="mb-3">
+
+                            <label class="form-label">
+                                Academic Program
+                            </label>
+
+                            <InputSelect class="form-select"
+                                         @bind-Value="curriculumForm.ProgramId">
+
+                                <option value="0">
+                                    -- Select Academic Program --
+                                </option>
+
+                                @foreach (var program in programs)
+                                {
+                                    <option value="@program.Id">
+                                        @ProgramLabel(program)
+                                    </option>
+                                }
+
+                            </InputSelect>
+
+                        </div>
+
+                        <div class="row">
+
+                            <div class="col-md-4 mb-3">
+
+                                <label class="form-label">
+                                    Curriculum Code
+                                </label>
+
+                                <InputText class="form-control"
+                                           placeholder="e.g., BETET-2026"
+                                           @bind-Value="curriculumForm.Code" />
+
+                            </div>
+
+                            <div class="col-md-5 mb-3">
+
+                                <label class="form-label">
+                                    Curriculum Name
+                                </label>
+
+                                <InputText class="form-control"
+                                           placeholder="Official curriculum name"
+                                           @bind-Value="curriculumForm.Name" />
+
+                            </div>
+
+                            <div class="col-md-3 mb-3">
+
+                                <label class="form-label">
+                                    Effective School Year
+                                </label>
+
+                                <InputText class="form-control"
+                                           placeholder="e.g., 2026-2027"
+                                           @bind-Value="curriculumForm.EffectiveSchoolYear" />
+
+                            </div>
+
+                        </div>
+
+                        <button type="submit"
+                                class="btn btn-outline-primary">
+
+                            Register Curriculum
+
+                        </button>
+
+                    </fieldset>
+
+                </EditForm>
+            }
+
+        </div>
+
+    </div>
+
+
+    <!-- SUBJECT REGISTRATION -->
+
+    <div class="card mb-4">
+
+        <div class="card-header">
+
+            <strong>
+                @(subjectForm.Id == 0
+                    ? "Add New Subject"
+                    : "Edit Subject")
+            </strong>
+
+        </div>
+
+        <div class="card-body">
+
+            @if (curricula.Count == 0)
+            {
+                <div class="alert alert-warning">
+                    Register an active curriculum version
+                    before adding subjects.
+                </div>
+            }
+            else
+            {
+                <EditForm Model="subjectForm"
+                          OnValidSubmit="SaveSubjectAsync"
+                          FormName="subject-form">
+
+                    <DataAnnotationsValidator />
+                    <ValidationSummary />
+
+                    <fieldset disabled="@busy">
+
+                        <!-- CURRICULUM VERSION -->
+
+                        <div class="mb-3">
+
+                            <label class="form-label">
+                                Curriculum Version
+                            </label>
+
+                            <InputSelect class="form-select"
+                                         @bind-Value="subjectForm.CurriculumId">
+
+                                <option value="0">
+                                    -- Select Curriculum --
+                                </option>
+
+                                @foreach (var curriculum in curricula)
+                                {
+                                    <option value="@curriculum.Id">
+                                        @CurriculumLabel(curriculum)
+                                    </option>
+                                }
+
+                            </InputSelect>
+
+                        </div>
+
+                        <!-- SUBJECT INFORMATION -->
+
+                        <div class="row">
+
+                            <div class="col-md-3 mb-3">
+
+                                <label class="form-label">
+                                    Subject Code
+                                </label>
+
+                                <InputText class="form-control"
+                                           placeholder="e.g., EET7"
+                                           @bind-Value="subjectForm.Code" />
+
+                            </div>
+
+                            <div class="col-md-7 mb-3">
+
+                                <label class="form-label">
+                                    Subject Title
+                                </label>
+
+                                <InputText class="form-control"
+                                           @bind-Value="subjectForm.Title" />
+
+                            </div>
+
+                            <div class="col-md-2 mb-3">
+
+                                <label class="form-label">
+                                    Units
+                                </label>
+
+                                <InputNumber class="form-control"
+                                             @bind-Value="subjectForm.Units" />
+
+                            </div>
+
+                        </div>
+
+                        <!-- CURRICULUM PLACEMENT -->
+
+                        <div class="row">
+
+                            <div class="col-md-6 mb-3">
+
+                                <label class="form-label"
+                                       for="subjectYearLevel">
+
+                                    Year Level
+
+                                </label>
+
+                                <InputSelect id="subjectYearLevel"
+                                             class="form-select"
+                                             @bind-Value="subjectForm.YearLevel">
+
+                                    <option value="">
+                                        -- Select Year Level --
+                                    </option>
+
+                                    @foreach (var yearLevel in YearLevelOptions)
+                                    {
+                                        <option value="@yearLevel">
+                                            @yearLevel
+                                        </option>
+                                    }
+
+                                </InputSelect>
+
+                                <ValidationMessage For="@(() => subjectForm.YearLevel)" />
+
+                            </div>
+
+                            <div class="col-md-6 mb-3">
+
+                                <label class="form-label"
+                                       for="subjectSemester">
+
+                                    Semester
+
+                                </label>
+
+                                <InputSelect id="subjectSemester"
+                                             class="form-select"
+                                             @bind-Value="subjectForm.Semester">
+
+                                    <option value="">
+                                        -- Select Semester --
+                                    </option>
+
+                                    @foreach (var semester in SemesterOptions)
+                                    {
+                                        <option value="@semester">
+                                            @semester
+                                        </option>
+                                    }
+
+                                </InputSelect>
+
+                                <ValidationMessage For="@(() => subjectForm.Semester)" />
+
+                            </div>
+
+                        </div>
+
+                        <!-- APPROVAL AND ACTIVE STATUS -->
+
+                        <div class="row">
+
+                            <div class="col-md-6 mb-3">
+
+                                <label class="form-label">
+                                    Approval Status
+                                </label>
+
+                                <InputSelect class="form-select"
+                                             @bind-Value="subjectForm.Status">
+
+                                    @foreach (var status in
+                                        Enum.GetValues<SubjectApprovalStatus>())
+                                    {
+                                        <option value="@status">
+                                            @status
+                                        </option>
+                                    }
+
+                                </InputSelect>
+
+                            </div>
+
+                            <div class="col-md-6 mb-3">
+
+                                <div class="form-check mt-4">
+
+                                    <InputCheckbox id="activeSubject"
+                                                   class="form-check-input"
+                                                   @bind-Value="subjectForm.IsActive" />
+
+                                    <label class="form-check-label"
+                                           for="activeSubject">
+
+                                        Active Subject
+
+                                    </label>
+
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                        <button type="submit"
+                                class="btn btn-primary">
+
+                            @(busy
+                                ? "Saving..."
+                                : subjectForm.Id == 0
+                                    ? "Add Subject"
+                                    : "Update Subject")
+
+                        </button>
+
+                        <button type="button"
+                                class="btn btn-secondary ms-2"
+                                @onclick="ResetSubjectForm">
+
+                            Cancel
+
+                        </button>
+
+                    </fieldset>
+
+                </EditForm>
+            }
+
+        </div>
+
+    </div>
+
+
+    <!-- REGISTERED SUBJECTS -->
+
+    <div class="card">
+
+        <div class="card-header">
+
+            <strong>
+                Registered Subjects (@subjects.Count)
+            </strong>
+
+        </div>
+
+        @if (subjects.Count == 0)
+        {
+            <div class="card-body">
+                No subjects have been registered.
+            </div>
+        }
+        else
+        {
+            <div class="table-responsive">
+
+                <table class="table table-bordered table-hover mb-0">
+
+                    <thead class="table-light">
+
+                        <tr>
+                            <th>Code</th>
+                            <th>Title</th>
+                            <th>Units</th>
+                            <th>Year Level</th>
+                            <th>Semester</th>
+                            <th>Department</th>
+                            <th>Program</th>
+                            <th>Curriculum</th>
+                            <th>Approval</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+
+                    </thead>
+
+                    <tbody>
+
+                        @foreach (var subject in subjects)
+                        {
+                            <tr @key="subject.SubjectCatalogId">
+
+                                <td>@subject.SubjectCode</td>
+
+                                <td>@subject.SubjectTitle</td>
+
+                                <td>@subject.Units</td>
+
+                                <td>
+                                    @(subject.YearLevel ?? "Unassigned")
+                                </td>
+
+                                <td>
+                                    @(subject.Semester ?? "Unassigned")
+                                </td>
+
+                                <td>
+                                    @(subject.CurriculumVersion?
+                                        .AcademicProgram.Department.Name
+                                        ?? subject.Department?.Name
+                                        ?? "Unassigned")
+                                </td>
+
+                                <td>
+                                    @(subject.CurriculumVersion?
+                                        .AcademicProgram.Code
+                                        ?? subject.Program
+                                        ?? "Unassigned")
+                                </td>
+
+                                <td>
+                                    @(subject.CurriculumVersion?.Code
+                                        ?? "Legacy")
+                                </td>
+
+                                <td>
+
+                                    <span class="@ApprovalBadge(subject.ApprovalStatus)">
+
+                                        @subject.ApprovalStatus
+
+                                    </span>
+
+                                </td>
+
+                                <td>
+
+                                    @if (subject.IsActive)
+                                    {
+                                        <span class="badge bg-success">
+                                            Active
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-secondary">
+                                            Inactive
+                                        </span>
+                                    }
+
+                                </td>
+
+                                <td>
+
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-primary"
+                                            disabled="@busy"
+                                            @onclick="() => EditSubject(subject)">
+
+                                        Edit
+
+                                    </button>
+
+                                </td>
+
+                            </tr>
+                        }
+
+                    </tbody>
+
+                </table>
+
+            </div>
+        }
+
+    </div>
 }
 
 @code {
+
     private bool loading = true;
-    private bool saving = false;
+
+    private bool busy;
+
+    private bool isError;
 
     private string? message;
-    private string messageCss = "text-muted";
 
-    private List<GradeProgressMonitoring.Models.SubjectCatalog> subjects = new();
+    private List<AcademicProgram> programs = new();
 
-    private AddSubjectForm newForm = new();
+    private List<CurriculumVersion> curricula = new();
+
+    private List<SubjectCatalog> subjects = new();
+
+    private Dictionary<int, string> collegeNames = new();
+
+    private CurriculumInput curriculumForm = new();
+
+    private SubjectInput subjectForm = new();
+
+
+    // ==================================================
+    // YEAR LEVEL OPTIONS
+    // ==================================================
+
+    private static readonly string[] YearLevelOptions =
+    [
+        "1st Year",
+        "2nd Year",
+        "3rd Year",
+        "4th Year",
+        "5th Year"
+    ];
+
+
+    // ==================================================
+    // SEMESTER OPTIONS
+    // ==================================================
+
+    private static readonly string[] SemesterOptions =
+    [
+        "1st Semester",
+        "2nd Semester",
+        "3rd Semester",
+        "4th Semester",
+        "Midyear"
+    ];
+
+
+    // ==================================================
+    // INITIALIZATION
+    // ==================================================
 
     protected override async Task OnInitializedAsync()
     {
         await LoadAsync();
     }
 
+
+    // ==================================================
+    // LOAD RECORDS
+    // ==================================================
+
     private async Task LoadAsync()
     {
         loading = true;
 
-        subjects = await Db.SubjectCatalogs
-            .AsTracking()
-            .OrderBy(s => s.SubjectCode)
-            .ToListAsync();
+        try
+        {
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
 
-        loading = false;
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            collegeNames = await db.Colleges
+                .AsNoTracking()
+                .ToDictionaryAsync(c => c.Id, c => c.Name);
+
+            programs = await ActivePrograms(db)
+                .AsNoTracking()
+                .Include(p => p.Department)
+                .OrderBy(p => p.Code)
+                .ToListAsync();
+
+            curricula = await ActiveCurricula(db)
+                .AsNoTracking()
+                .Include(c => c.AcademicProgram)
+                    .ThenInclude(p => p.Department)
+                .OrderBy(c => c.AcademicProgram.Code)
+                .ThenBy(c => c.Code)
+                .ToListAsync();
+
+            subjects = await db.SubjectCatalogs
+                .AsNoTracking()
+                .Include(s => s.Department)
+                .Include(s => s.CurriculumVersion)
+                    .ThenInclude(c => c!.AcademicProgram)
+                    .ThenInclude(p => p.Department)
+                .OrderBy(s => s.SubjectCode)
+                .ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("SubjectCatalog")
+                .LogError(ex, "Unable to load subject catalog.");
+
+            ShowMessage(
+                "Unable to load the subject catalog.",
+                true);
+        }
+        finally
+        {
+            loading = false;
+        }
     }
 
-    private async Task AddAsync()
+
+    // ==================================================
+    // ACTIVE INSTITUTIONAL RECORDS
+    // ==================================================
+
+    private IQueryable<AcademicProgram> ActivePrograms(
+        ApplicationDbContext db)
     {
-        saving = true;
+        return db.Set<AcademicProgram>()
+            .Where(p =>
+                p.IsActive &&
+                p.Department.IsActive &&
+                db.Colleges.Any(c =>
+                    c.Id == p.Department.CollegeId &&
+                    c.IsActive));
+    }
+
+    private IQueryable<CurriculumVersion> ActiveCurricula(
+        ApplicationDbContext db)
+    {
+        return db.Set<CurriculumVersion>()
+            .Where(c =>
+                c.IsActive &&
+                c.AcademicProgram.IsActive &&
+                c.AcademicProgram.Department.IsActive &&
+                db.Colleges.Any(college =>
+                    college.Id ==
+                        c.AcademicProgram.Department.CollegeId &&
+                    college.IsActive));
+    }
+
+
+    // ==================================================
+    // IDENTIFY ADMINISTRATOR
+    // ==================================================
+
+    private async Task<string?> GetAdminIdAsync()
+    {
+        var state =
+            await AuthStateProvider.GetAuthenticationStateAsync();
+
+        if (!state.User.IsInRole("Admin"))
+            return null;
+
+        return state.User
+            .FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    }
+
+
+    // ==================================================
+    // REGISTER CURRICULUM
+    // ==================================================
+
+    private async Task AddCurriculumAsync()
+    {
+        if (busy)
+            return;
+
+        busy = true;
         message = null;
 
         try
         {
-            var code = (newForm.SubjectCode ?? "").Trim();
-            var title = (newForm.SubjectTitle ?? "").Trim();
-
-            var exists = await Db.SubjectCatalogs.AnyAsync(s => s.SubjectCode == code);
-            if (exists)
-                throw new InvalidOperationException("Subject Code already exists.");
-
-            Db.SubjectCatalogs.Add(new GradeProgressMonitoring.Models.SubjectCatalog
+            if (string.IsNullOrWhiteSpace(await GetAdminIdAsync()))
             {
-                SubjectCode = code,
-                SubjectTitle = title,
-                Units = newForm.Units,
+                ShowMessage(
+                    "Administrator access is required.",
+                    true);
+
+                return;
+            }
+
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            var programExists = await ActivePrograms(db)
+                .AnyAsync(p => p.Id == curriculumForm.ProgramId);
+
+            if (!programExists)
+            {
+                ShowMessage(
+                    "Select an active academic program.",
+                    true);
+
+                return;
+            }
+
+            var code =
+                curriculumForm.Code.Trim().ToUpperInvariant();
+
+            var name =
+                curriculumForm.Name.Trim();
+
+            if (string.IsNullOrWhiteSpace(code) ||
+                string.IsNullOrWhiteSpace(name))
+            {
+                ShowMessage(
+                    "Curriculum code and name are required.",
+                    true);
+
+                return;
+            }
+
+            var duplicate = await db.Set<CurriculumVersion>()
+                .AnyAsync(c =>
+                    c.AcademicProgramId == curriculumForm.ProgramId &&
+                    c.Code.ToUpper() == code);
+
+            if (duplicate)
+            {
+                ShowMessage(
+                    "This curriculum code already exists under the program.",
+                    true);
+
+                return;
+            }
+
+            var curriculum = new CurriculumVersion
+            {
+                AcademicProgramId = curriculumForm.ProgramId,
+
+                Code = code,
+
+                Name = name,
+
+                EffectiveSchoolYear =
+                    curriculumForm.EffectiveSchoolYear?.Trim(),
+
                 IsActive = true
-            });
+            };
 
-            await Db.SaveChangesAsync();
+            db.Set<CurriculumVersion>().Add(curriculum);
 
-            message = "Subject added successfully.";
-            messageCss = "text-success";
+            await db.SaveChangesAsync();
 
-            newForm = new AddSubjectForm();
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            message = ex.Message;
-            messageCss = "text-danger";
-        }
-        finally
-        {
-            saving = false;
-        }
-    }
+            subjectForm.CurriculumId = curriculum.Id;
 
-    private async Task SaveRowAsync(GradeProgressMonitoring.Models.SubjectCatalog row)
-    {
-        saving = true;
-        message = null;
+            curriculumForm = new CurriculumInput();
 
-        try
-        {
-            row.SubjectCode = (row.SubjectCode ?? "").Trim();
-            row.SubjectTitle = (row.SubjectTitle ?? "").Trim();
-
-            if (string.IsNullOrWhiteSpace(row.SubjectCode))
-                throw new InvalidOperationException("Subject Code cannot be empty.");
-
-            if (string.IsNullOrWhiteSpace(row.SubjectTitle))
-                throw new InvalidOperationException("Subject Title cannot be empty.");
-
-            await Db.SaveChangesAsync();
-
-            message = "Changes saved.";
-            messageCss = "text-success";
-        }
-        catch (Exception ex)
-        {
-            message = ex.Message;
-            messageCss = "text-danger";
-        }
-        finally
-        {
-            saving = false;
-        }
-    }
-
-    private async Task DeleteAsync(int id)
-    {
-        saving = true;
-        message = null;
-
-        try
-        {
-            var entity = await Db.SubjectCatalogs.FirstOrDefaultAsync(s => s.SubjectCatalogId == id);
-            if (entity is null) return;
-
-            Db.SubjectCatalogs.Remove(entity);
-            await Db.SaveChangesAsync();
-
-            message = "Subject deleted.";
-            messageCss = "text-success";
+            ShowMessage(
+                "Curriculum successfully registered.",
+                false);
 
             await LoadAsync();
         }
         catch (Exception ex)
         {
-            message = ex.Message;
-            messageCss = "text-danger";
+            LoggerFactory.CreateLogger("SubjectCatalog")
+                .LogError(ex, "Unable to register curriculum.");
+
+            ShowMessage(
+                "Unable to register the curriculum.",
+                true);
         }
         finally
         {
-            saving = false;
+            busy = false;
         }
     }
 
-    private sealed class AddSubjectForm
+
+    // ==================================================
+    // SAVE SUBJECT
+    // ==================================================
+
+    private async Task SaveSubjectAsync()
     {
-        [Required(ErrorMessage = "Subject Code is required.")]
-        public string? SubjectCode { get; set; }
+        if (busy)
+            return;
 
-        [Required(ErrorMessage = "Subject Title is required.")]
-        public string? SubjectTitle { get; set; }
+        busy = true;
+        message = null;
 
-        public decimal Units { get; set; } = 0m;
+        try
+        {
+            var adminId = await GetAdminIdAsync();
+
+            if (string.IsNullOrWhiteSpace(adminId))
+            {
+                ShowMessage(
+                    "Administrator access is required.",
+                    true);
+
+                return;
+            }
+
+            await using var scope =
+                ScopeFactory.CreateAsyncScope();
+
+            var db = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+
+            var curriculum = await ActiveCurricula(db)
+                .Include(c => c.AcademicProgram)
+                    .ThenInclude(p => p.Department)
+                .FirstOrDefaultAsync(c =>
+                    c.Id == subjectForm.CurriculumId);
+
+            if (curriculum is null)
+            {
+                ShowMessage(
+                    "Select an active curriculum version.",
+                    true);
+
+                return;
+            }
+
+            var code =
+                subjectForm.Code.Trim().ToUpperInvariant();
+
+            var title =
+                subjectForm.Title.Trim();
+
+
+            // Validate subject information.
+
+            if (string.IsNullOrWhiteSpace(code) ||
+                string.IsNullOrWhiteSpace(title) ||
+                !YearLevelOptions.Contains(subjectForm.YearLevel) ||
+                !SemesterOptions.Contains(subjectForm.Semester) ||
+                !Enum.IsDefined(subjectForm.Status))
+            {
+                ShowMessage(
+                    "Please provide valid subject information.",
+                    true);
+
+                return;
+            }
+
+
+            // Check duplicate subject codes.
+
+            var duplicate = await db.SubjectCatalogs
+                .AnyAsync(s =>
+                    s.SubjectCatalogId != subjectForm.Id &&
+                    (
+                        s.NormalizedSubjectCode == code ||
+                        s.SubjectCode.Trim().ToUpper() == code
+                    ));
+
+            if (duplicate)
+            {
+                ShowMessage(
+                    "This subject code already exists.",
+                    true);
+
+                return;
+            }
+
+            bool isNew = subjectForm.Id == 0;
+
+            SubjectCatalog entity;
+
+            if (isNew)
+            {
+                entity = new SubjectCatalog();
+
+                db.SubjectCatalogs.Add(entity);
+            }
+            else
+            {
+                var existing = await db.SubjectCatalogs
+                    .FirstOrDefaultAsync(s =>
+                        s.SubjectCatalogId == subjectForm.Id);
+
+                if (existing is null)
+                {
+                    ShowMessage(
+                        "Subject not found.",
+                        true);
+
+                    return;
+                }
+
+                entity = existing;
+
+
+                // Protect existing class offering information.
+
+                var inUse = await db.ClassOfferings
+                    .AnyAsync(o =>
+
+                        o.SubjectCatalogId ==
+                            entity.SubjectCatalogId
+
+                        ||
+
+                        (
+                            o.SubjectCatalogId == null &&
+                            o.SubjectCode == entity.SubjectCode
+                        )
+                    );
+
+                if (inUse)
+                {
+                    bool changed =
+
+                        !string.Equals(
+                            entity.SubjectCode.Trim(),
+                            code,
+                            StringComparison.OrdinalIgnoreCase)
+
+                        ||
+
+                        entity.SubjectTitle != title
+
+                        ||
+
+                        entity.Units != subjectForm.Units
+
+                        ||
+
+                        (
+                            !string.IsNullOrWhiteSpace(entity.YearLevel) &&
+                            entity.YearLevel != subjectForm.YearLevel
+                        )
+
+                        ||
+
+                        (
+                            !string.IsNullOrWhiteSpace(entity.Semester) &&
+                            entity.Semester != subjectForm.Semester
+                        )
+
+                        ||
+
+                        (
+                            entity.CurriculumVersionId != null &&
+                            entity.CurriculumVersionId != curriculum.Id
+                        );
+
+                    if (changed)
+                    {
+                        ShowMessage(
+                            "This subject is already used by class offerings. " +
+                            "Its existing academic information cannot be changed.",
+                            true);
+
+                        return;
+                    }
+
+                    code = entity.SubjectCode;
+                }
+            }
+
+            var previousStatus = entity.ApprovalStatus;
+
+
+            // Save curriculum affiliation.
+
+            entity.CurriculumVersionId =
+                curriculum.Id;
+
+            entity.DepartmentId =
+                curriculum.AcademicProgram.DepartmentId;
+
+            entity.Program =
+                curriculum.AcademicProgram.Code;
+
+
+            // Save subject information.
+
+            entity.SubjectCode = code;
+
+            entity.NormalizedSubjectCode =
+                code.Trim().ToUpperInvariant();
+
+            entity.SubjectTitle = title;
+
+            entity.Units = subjectForm.Units;
+
+
+            // Save curriculum placement.
+
+            entity.YearLevel = subjectForm.YearLevel;
+
+            entity.Semester = subjectForm.Semester;
+
+
+            // Save approval and active status.
+
+            entity.ApprovalStatus = subjectForm.Status;
+
+            entity.IsActive = subjectForm.IsActive;
+
+
+            // Record administrator review.
+
+            if ((isNew || previousStatus != subjectForm.Status) &&
+
+                (subjectForm.Status == SubjectApprovalStatus.Approved ||
+
+                 subjectForm.Status == SubjectApprovalStatus.Returned ||
+
+                 subjectForm.Status == SubjectApprovalStatus.Rejected))
+            {
+                entity.ReviewedByUserId = adminId;
+
+                entity.ReviewedAtUtc = DateTime.UtcNow;
+            }
+
+            await db.SaveChangesAsync();
+
+            var curriculumId = subjectForm.CurriculumId;
+
+            ResetSubjectForm();
+
+            subjectForm.CurriculumId = curriculumId;
+
+            ShowMessage(
+                isNew
+                    ? "Subject added successfully."
+                    : "Subject updated successfully.",
+                false);
+
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("SubjectCatalog")
+                .LogError(ex, "Unable to save subject.");
+
+            ShowMessage(
+                "Unable to save the subject.",
+                true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+
+    // ==================================================
+    // EDIT SUBJECT
+    // ==================================================
+
+    private void EditSubject(SubjectCatalog subject)
+    {
+        subjectForm = new SubjectInput
+        {
+            Id = subject.SubjectCatalogId,
+
+            CurriculumId = subject.CurriculumVersionId ?? 0,
+
+            Code = subject.SubjectCode,
+
+            Title = subject.SubjectTitle,
+
+            Units = subject.Units,
+
+            YearLevel = subject.YearLevel ?? string.Empty,
+
+            Semester = subject.Semester ?? string.Empty,
+
+            Status = subject.ApprovalStatus,
+
+            IsActive = subject.IsActive
+        };
+
+        message = null;
+    }
+
+
+    // ==================================================
+    // RESET FORM
+    // ==================================================
+
+    private void ResetSubjectForm()
+    {
+        subjectForm = new SubjectInput();
+
+        message = null;
+    }
+
+
+    // ==================================================
+    // DISPLAY HELPERS
+    // ==================================================
+
+    private string ProgramLabel(AcademicProgram program)
+    {
+        var college = collegeNames.TryGetValue(
+            program.Department.CollegeId,
+            out var name)
+
+            ? name
+            : "College";
+
+        return $"{college} / " +
+               $"{program.Department.Name} / " +
+               $"{program.Code} - {program.Name}";
+    }
+
+
+    private string CurriculumLabel(CurriculumVersion curriculum)
+    {
+        return $"{ProgramLabel(curriculum.AcademicProgram)} / " +
+               $"{curriculum.Code}";
+    }
+
+
+    private static string ApprovalBadge(
+        SubjectApprovalStatus status)
+    {
+        return status switch
+        {
+            SubjectApprovalStatus.Approved =>
+                "badge bg-success",
+
+            SubjectApprovalStatus.Pending =>
+                "badge bg-warning text-dark",
+
+            SubjectApprovalStatus.Returned =>
+                "badge bg-info text-dark",
+
+            SubjectApprovalStatus.Rejected =>
+                "badge bg-danger",
+
+            _ => "badge bg-secondary"
+        };
+    }
+
+
+    private void ShowMessage(string text, bool error)
+    {
+        message = text;
+
+        isError = error;
+    }
+
+
+    // ==================================================
+    // CURRICULUM FORM MODEL
+    // ==================================================
+
+    private sealed class CurriculumInput
+    {
+        [Range(1, int.MaxValue,
+            ErrorMessage = "Select an academic program.")]
+        public int ProgramId { get; set; }
+
+        [Required]
+        [MaxLength(40)]
+        public string Code { get; set; } = string.Empty;
+
+        [Required]
+        [MaxLength(150)]
+        public string Name { get; set; } = string.Empty;
+
+        [MaxLength(20)]
+        public string? EffectiveSchoolYear { get; set; }
+    }
+
+
+    // ==================================================
+    // SUBJECT FORM MODEL
+    // ==================================================
+
+    private sealed class SubjectInput
+    {
+        public int Id { get; set; }
+
+        [Range(1, int.MaxValue,
+            ErrorMessage = "Select a curriculum version.")]
+        public int CurriculumId { get; set; }
+
+        [Required]
+        [MaxLength(30)]
+        public string Code { get; set; } = string.Empty;
+
+        [Required]
+        [MaxLength(200)]
+        public string Title { get; set; } = string.Empty;
+
+        [Range(0, 30)]
+        public decimal Units { get; set; }
+
+        [Required(ErrorMessage = "Select a year level.")]
+        [MaxLength(20)]
+        public string YearLevel { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Select a semester.")]
+        [MaxLength(20)]
+        public string Semester { get; set; } = string.Empty;
+
+        public SubjectApprovalStatus Status { get; set; }
+            = SubjectApprovalStatus.Approved;
+
+        public bool IsActive { get; set; } = true;
     }
 }
