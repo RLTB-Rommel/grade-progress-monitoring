@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 
@@ -357,7 +357,7 @@ namespace GradeProgressMonitoring.Migrations
                     table.PrimaryKey("PK_StudentResidencySnapshots", x => x.Id);
                     table.CheckConstraint("CK_StudentResidencySnapshots_Dates", "\"FirstAdmissionDate\" < \"LastEligibleDate\" AND \"FirstAdmissionDate\" <= \"VerifiedOn\"");
                     table.CheckConstraint("CK_StudentResidencySnapshots_MaximumYears", "\"MaximumYears\" BETWEEN 1 AND 50");
-                    table.CheckConstraint("CK_StudentResidencySnapshots_Revision", "\"Revision\" > 0 AND ((\"Revision\" = 1 AND \"ChangeReason\" IS NULL AND \"Withdrawn\" = 0) OR (\"Revision\" > 1 AND \"ChangeReason\" IS NOT NULL))");
+                    table.CheckConstraint("CK_StudentResidencySnapshots_Revision", "\"Revision\" > 0 AND ((\"Revision\" = 1 AND \"ChangeReason\" IS NULL AND NOT \"Withdrawn\") OR (\"Revision\" > 1 AND \"ChangeReason\" IS NOT NULL))");
                     table.ForeignKey(
                         name: "FK_StudentResidencySnapshots_AspNetUsers_RecordedByUserId",
                         column: x => x.RecordedByUserId,

@@ -882,7 +882,7 @@ namespace GradeProgressMonitoring.Data
             {
                 t.HasCheckConstraint("CK_StudentResidencySnapshots_MaximumYears", "\"MaximumYears\" BETWEEN 1 AND 50");
                 t.HasCheckConstraint("CK_StudentResidencySnapshots_Revision",
-                    "\"Revision\" > 0 AND ((\"Revision\" = 1 AND \"ChangeReason\" IS NULL AND \"Withdrawn\" = 0) OR (\"Revision\" > 1 AND \"ChangeReason\" IS NOT NULL))");
+                    "\"Revision\" > 0 AND ((\"Revision\" = 1 AND \"ChangeReason\" IS NULL AND NOT \"Withdrawn\") OR (\"Revision\" > 1 AND \"ChangeReason\" IS NOT NULL))");
                 t.HasCheckConstraint("CK_StudentResidencySnapshots_Dates",
                     "\"FirstAdmissionDate\" < \"LastEligibleDate\" AND \"FirstAdmissionDate\" <= \"VerifiedOn\"");
             });
