@@ -153,6 +153,112 @@ else
     </div>
 
 
+    <!-- REGISTERED CURRICULUM VERSIONS -->
+    <div class="card mb-4" id="registered-curricula">
+        <div class="card-header">
+            <strong>Registered Curriculum Versions (@registeredCurricula.Count)</strong>
+        </div>
+        <div class="card-body">
+            @if (curriculumEditForm is not null && curriculumEditOriginal is not null)
+            {
+                <div class="border rounded p-3 mb-3" id="curriculum-edit">
+                    <h5 class="mb-3">Edit Curriculum Version</h5>
+                    <p class="mb-2"><strong>Academic Program:</strong> @ProgramLabel(curriculumEditOriginal.AcademicProgram)</p>
+                    @if (curriculaUsedByClasses.Contains(curriculumEditForm.Id))
+                    {
+                        <div class="alert alert-info">
+                            This curriculum is linked to existing class offerings. Its code, name, and effective school year are protected.
+                            You may change its active status. Register a new curriculum version for substantive academic changes.
+                        </div>
+                    }
+                    <EditForm Model="curriculumEditForm" OnValidSubmit="UpdateCurriculumAsync" FormName="curriculum-edit-form">
+                        <DataAnnotationsValidator />
+                        <ValidationSummary />
+                        <fieldset disabled="@busy">
+                            <div class="row">
+                                <div class="col-md-4 mb-3">
+                                    <label for="edit-curriculum-code" class="form-label">Curriculum Code</label>
+                                    <InputText id="edit-curriculum-code" class="form-control"
+                                               disabled="@curriculaUsedByClasses.Contains(curriculumEditForm.Id)"
+                                               @bind-Value="curriculumEditForm.Code" />
+                                </div>
+                                <div class="col-md-5 mb-3">
+                                    <label for="edit-curriculum-name" class="form-label">Curriculum Name</label>
+                                    <InputText id="edit-curriculum-name" class="form-control"
+                                               disabled="@curriculaUsedByClasses.Contains(curriculumEditForm.Id)"
+                                               @bind-Value="curriculumEditForm.Name" />
+                                </div>
+                                <div class="col-md-3 mb-3">
+                                    <label for="edit-curriculum-year" class="form-label">Effective School Year</label>
+                                    <InputText id="edit-curriculum-year" class="form-control"
+                                               disabled="@curriculaUsedByClasses.Contains(curriculumEditForm.Id)"
+                                               @bind-Value="curriculumEditForm.EffectiveSchoolYear" />
+                                </div>
+                            </div>
+                            <div class="form-check mb-3">
+                                <InputCheckbox id="edit-curriculum-active" class="form-check-input"
+                                               @bind-Value="curriculumEditForm.IsActive" />
+                                <label for="edit-curriculum-active" class="form-check-label">Active Curriculum</label>
+                                <div class="form-text">
+                                    Inactive curricula are hidden from the new-subject selection. Existing subjects and classes are not deleted.
+                                </div>
+                            </div>
+                            <button type="submit" class="btn btn-primary">Save Changes</button>
+                            <button type="button" class="btn btn-outline-secondary ms-2" @onclick="CancelCurriculumEdit">Cancel</button>
+                        </fieldset>
+                    </EditForm>
+                </div>
+            }
+            @if (registeredCurricula.Count == 0)
+            {
+                <p class="text-muted mb-0">No curriculum versions have been registered yet.</p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-bordered table-hover align-middle mb-0">
+                        <thead class="table-light">
+                            <tr><th>Academic Program</th><th>Code</th><th>Curriculum Name</th><th>Effective School Year</th><th>Subjects</th><th>Status</th><th>Action</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var curriculum in registeredCurricula)
+                            {
+                                <tr @key="curriculum.Id">
+                                    <td>@ProgramLabel(curriculum.AcademicProgram)</td>
+                                    <td>@curriculum.Code</td>
+                                    <td>@curriculum.Name
+                                        @if (curriculaUsedByClasses.Contains(curriculum.Id))
+                                        {
+                                            <div class="small text-muted">Used in class offerings</div>
+                                        }
+                                    </td>
+                                    <td>@(string.IsNullOrWhiteSpace(curriculum.EffectiveSchoolYear) ? "Not recorded" : curriculum.EffectiveSchoolYear)</td>
+                                    <td>@subjects.Count(s => s.CurriculumVersionId == curriculum.Id)</td>
+                                    <td>
+                                        @if (!curriculum.IsActive)
+                                        {
+                                            <span class="badge bg-secondary">Inactive</span>
+                                        }
+                                        else if (!programs.Any(p => p.Id == curriculum.AcademicProgramId))
+                                        {
+                                            <span class="badge bg-warning text-dark">Parent inactive</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge bg-success">Active</span>
+                                        }
+                                    </td>
+                                    <td><button type="button" class="btn btn-sm btn-outline-primary" disabled="@busy"
+                                                @onclick="() => EditCurriculum(curriculum)">Edit</button></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+
     <!-- SUBJECT REGISTRATION -->
 
     <div class="card mb-4">
@@ -542,6 +648,11 @@ else
 
     private List<CurriculumVersion> curricula = new();
 
+    private List<CurriculumVersion> registeredCurricula = new();
+    private HashSet<int> curriculaUsedByClasses = new();
+    private CurriculumVersion? curriculumEditOriginal;
+    private CurriculumEditInput? curriculumEditForm;
+
     private List<SubjectCatalog> subjects = new();
 
     private Dictionary<int, string> collegeNames = new();
@@ -622,6 +733,24 @@ else
                 .OrderBy(c => c.AcademicProgram.Code)
                 .ThenBy(c => c.Code)
                 .ToListAsync();
+
+            // Include inactive curriculum versions in the administrator's management list.
+            registeredCurricula = await db.Set<CurriculumVersion>()
+                .AsNoTracking()
+                .Include(c => c.AcademicProgram)
+                    .ThenInclude(p => p.Department)
+                .OrderBy(c => c.AcademicProgram.Code)
+                .ThenBy(c => c.Code)
+                .ToListAsync();
+
+            curriculaUsedByClasses = (await db.SubjectCatalogs.AsNoTracking()
+                .Where(s => s.CurriculumVersionId.HasValue &&
+                    db.ClassOfferings.Any(o =>
+                        o.SubjectCatalogId == s.SubjectCatalogId ||
+                        (o.SubjectCatalogId == null && o.SubjectCode == s.SubjectCode)))
+                .Select(s => s.CurriculumVersionId!.Value)
+                .Distinct()
+                .ToListAsync()).ToHashSet();
 
             subjects = await db.SubjectCatalogs
                 .AsNoTracking()
@@ -808,6 +937,168 @@ else
         {
             busy = false;
         }
+    }
+
+
+    // ==================================================
+    // EDIT CURRICULUM — ADMINISTRATOR ONLY
+    // ==================================================
+
+    private void EditCurriculum(CurriculumVersion curriculum)
+    {
+        if (busy) return;
+
+        curriculumEditOriginal = curriculum;
+        curriculumEditForm = new CurriculumEditInput
+        {
+            Id = curriculum.Id,
+            Code = curriculum.Code,
+            Name = curriculum.Name,
+            EffectiveSchoolYear = curriculum.EffectiveSchoolYear,
+            IsActive = curriculum.IsActive
+        };
+        message = null;
+    }
+
+    private void CancelCurriculumEdit()
+    {
+        curriculumEditOriginal = null;
+        curriculumEditForm = null;
+        message = null;
+    }
+
+    private async Task UpdateCurriculumAsync()
+    {
+        if (busy || curriculumEditForm is null || curriculumEditOriginal is null)
+            return;
+
+        var input = curriculumEditForm;
+        var original = curriculumEditOriginal;
+        busy = true;
+        message = null;
+
+        try
+        {
+            var adminId = await GetAdminIdAsync();
+            if (string.IsNullOrWhiteSpace(adminId))
+            {
+                ShowMessage("Administrator access is required.", true);
+                return;
+            }
+
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var users = scope.ServiceProvider.GetRequiredService<
+                Microsoft.AspNetCore.Identity.UserManager<ApplicationUser>>();
+            var admin = await users.FindByIdAsync(adminId);
+            if (admin is null || !await users.IsInRoleAsync(admin, "Admin") ||
+                (users.SupportsUserLockout && await users.IsLockedOutAsync(admin)))
+            {
+                ShowMessage("Administrator access is required.", true);
+                return;
+            }
+
+            var code = input.Code?.Trim().ToUpperInvariant() ?? "";
+            var name = input.Name?.Trim() ?? "";
+            var year = string.IsNullOrWhiteSpace(input.EffectiveSchoolYear)
+                ? null : input.EffectiveSchoolYear.Trim();
+
+            if (code.Length == 0 || code.Length > 40 ||
+                name.Length == 0 || name.Length > 150 || (year?.Length ?? 0) > 20)
+            {
+                ShowMessage("Provide valid curriculum information.", true);
+                return;
+            }
+
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            var entity = await db.Set<CurriculumVersion>().SingleOrDefaultAsync(c => c.Id == input.Id);
+            if (entity is null)
+            {
+                ShowMessage("The curriculum version no longer exists.", true);
+                return;
+            }
+
+            // The program and the existing record identity are never reassigned.
+            if (entity.Id != original.Id || entity.AcademicProgramId != original.AcademicProgramId ||
+                entity.Code != original.Code || entity.Name != original.Name ||
+                entity.EffectiveSchoolYear != original.EffectiveSchoolYear || entity.IsActive != original.IsActive)
+            {
+                await tx.RollbackAsync();
+                CancelCurriculumEdit();
+                await LoadAsync();
+                ShowMessage("This curriculum changed in another session. Select Edit again to review the latest details.", true);
+                return;
+            }
+
+            // Check again inside the transaction; never trust the UI's disabled fields.
+            var inUse = await db.SubjectCatalogs.AnyAsync(s =>
+                s.CurriculumVersionId == entity.Id &&
+                db.ClassOfferings.Any(o =>
+                    o.SubjectCatalogId == s.SubjectCatalogId ||
+                    (o.SubjectCatalogId == null && o.SubjectCode == s.SubjectCode)));
+
+            if (inUse && (!string.Equals(entity.Code.Trim(), code, StringComparison.OrdinalIgnoreCase) ||
+                          entity.Name.Trim() != name ||
+                          (string.IsNullOrWhiteSpace(entity.EffectiveSchoolYear) ? null : entity.EffectiveSchoolYear.Trim()) != year))
+            {
+                ShowMessage("This curriculum is already used by class offerings. Its academic details cannot be changed. You may update its active status or register a new version.", true);
+                return;
+            }
+
+            if (input.IsActive && !entity.IsActive &&
+                !await ActivePrograms(db).AnyAsync(p => p.Id == entity.AcademicProgramId))
+            {
+                ShowMessage("Activate the parent academic program, department and college before reactivating this curriculum.", true);
+                return;
+            }
+
+            var duplicate = await db.Set<CurriculumVersion>().AnyAsync(c =>
+                c.Id != entity.Id && c.AcademicProgramId == entity.AcademicProgramId &&
+                c.Code.ToUpper() == code);
+
+            if (duplicate)
+            {
+                ShowMessage("This curriculum code already exists under the same academic program.", true);
+                return;
+            }
+
+            // Status-only edits to used curricula retain the original academic data exactly.
+            if (!inUse)
+            {
+                entity.Code = code;
+                entity.Name = name;
+                entity.EffectiveSchoolYear = year;
+            }
+            entity.IsActive = input.IsActive;
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+
+            if (!entity.IsActive && subjectForm.CurriculumId == entity.Id)
+                ResetSubjectForm();
+
+            CancelCurriculumEdit();
+            await LoadAsync();
+            ShowMessage("Curriculum version updated successfully.", false);
+        }
+        catch (Exception ex)
+        {
+            LoggerFactory.CreateLogger("SubjectCatalog").LogError(ex, "Unable to update curriculum.");
+            ShowMessage("Unable to update the curriculum. Refresh the catalog and try again.", true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private sealed class CurriculumEditInput
+    {
+        public int Id { get; set; }
+        [Required, MaxLength(40)] public string Code { get; set; } = string.Empty;
+        [Required, MaxLength(150)] public string Name { get; set; } = string.Empty;
+        [MaxLength(20)] public string? EffectiveSchoolYear { get; set; }
+        public bool IsActive { get; set; }
     }
 
 
