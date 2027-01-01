@@ -38,7 +38,5 @@ export function readIntroductionEditor(includeArticle) {
     if (caption) values.PhotoCaption = caption.value;
     if (consent) values.PhotoConsent = consent.checked ? "true" : "false";
 
-    return DotNet.createJSStreamReference(
-        new Blob([JSON.stringify(values)], { type: "application/json" })
-    );
+    return new TextEncoder().encode(JSON.stringify(values));
 }
