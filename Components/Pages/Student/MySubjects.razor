@@ -13,7 +13,45 @@
 @inject AuthenticationStateProvider AuthStateProvider
 @inject NavigationManager Nav
 
-<h3>My Subjects</h3>
+<style>
+    .stride-subject-desktop {
+        display: block;
+        width: 100%;
+        overflow-x: auto;
+    }
+
+    .stride-subject-mobile {
+        display: none;
+    }
+
+    @@media (max-width: 768px) {
+
+        .stride-subject-desktop {
+            display: none;
+        }
+
+        .stride-subject-mobile {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            width: 100%;
+            min-width: 0;
+        }
+
+            .stride-subject-mobile .card {
+                width: 100%;
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+
+        .stride-subject-actions {
+            display: grid;
+            gap: 8px;
+        }
+    }
+</style>
+
+<h3 class="mb-3">My Subjects</h3>
 
 @if (loading)
 {
@@ -21,50 +59,133 @@
 }
 else if (rows.Count == 0)
 {
-    <p class="text-muted">You are not enrolled in any class offerings yet.</p>
-    <p class="text-muted">If this is your first time, go to <b>Claim Enrollment</b> to link your account.</p>
+    <p class="text-muted">
+        You are not enrolled in any class offerings yet.
+    </p>
+
+    <p class="text-muted">
+        If this is your first time, go to
+        <b>Claim Enrollment</b> to link your account.
+    </p>
 }
 else
 {
-    <table class="table table-sm">
-        <thead>
-            <tr>
-                <th>Subject</th>
-                <th>Title</th>
-                <th style="width:140px;">Type</th>
-                <th style="width:170px;">Term / SY</th>
-                <th style="width:180px;">Section</th>
-                <th style="width:240px;">Actions</th>
-            </tr>
-        </thead>
-        <tbody>
-            @foreach (var r in rows)
-            {
+    <!-- DESKTOP VIEW -->
+
+    <div class="stride-subject-desktop">
+
+        <table class="table table-sm align-middle">
+
+            <thead>
                 <tr>
-                    <td><b>@r.SubjectCode</b></td>
-                    <td>@r.SubjectTitle</td>
-                    <td>@r.ClassType</td>
-                    <td>@r.Term / @r.SchoolYear</td>
-                    <td>@r.Section</td>
-                    <td>
-                        <div class="d-flex flex-wrap gap-2">
-                            <button class="btn btn-sm btn-primary"
-                                    type="button"
-                                    @onclick="@(() => ViewGrades(r.ClassOfferingId))">
-                                View Grades
-                            </button>
-                            <a class="btn btn-sm btn-outline-primary"
-                               href="@($"/student/classoffering/{r.ClassOfferingId}/instructor")">Meet Your Instructor</a>
-                        </div>
-                    </td>
+                    <th>Subject</th>
+                    <th>Title</th>
+                    <th style="width:140px;">Type</th>
+                    <th style="width:170px;">Term / SY</th>
+                    <th style="width:180px;">Section</th>
+                    <th style="width:240px;">Actions</th>
                 </tr>
-            }
-        </tbody>
-    </table>
+            </thead>
+
+            <tbody>
+
+                @foreach (var r in rows)
+                {
+                    <tr>
+
+                        <td><b>@r.SubjectCode</b></td>
+                        <td>@r.SubjectTitle</td>
+                        <td>@r.ClassType</td>
+                        <td>@r.Term / @r.SchoolYear</td>
+                        <td>@r.Section</td>
+
+                        <td>
+
+                            <div class="d-flex flex-wrap gap-2">
+
+                                <button class="btn btn-sm btn-primary"
+                                        type="button"
+                                        @onclick="@(() => ViewGrades(r.ClassOfferingId))">
+                                    View Grades
+                                </button>
+
+                                <a class="btn btn-sm btn-outline-primary"
+                                   href="@($"/student/classoffering/{r.ClassOfferingId}/instructor")">
+                                    Meet Your Instructor
+                                </a>
+
+                            </div>
+
+                        </td>
+
+                    </tr>
+                }
+
+            </tbody>
+
+        </table>
+
+    </div>
+
+    <!-- MOBILE VIEW -->
+
+    <div class="stride-subject-mobile">
+
+        @foreach (var r in rows)
+        {
+            <article class="card shadow-sm">
+
+                <div class="card-body">
+
+                    <h5 class="text-primary mb-2">
+                        @r.SubjectCode
+                    </h5>
+
+                    <h6 class="mb-3">
+                        @r.SubjectTitle
+                    </h6>
+
+                    <div class="mb-2">
+                        <strong>Type:</strong>
+                        @r.ClassType
+                    </div>
+
+                    <div class="mb-2">
+                        <strong>Section:</strong>
+                        @r.Section
+                    </div>
+
+                    <div class="mb-3">
+                        <strong>Term / SY:</strong>
+                        @r.Term / @r.SchoolYear
+                    </div>
+
+                    <div class="stride-subject-actions">
+
+                        <button class="btn btn-primary"
+                                type="button"
+                                @onclick="@(() => ViewGrades(r.ClassOfferingId))">
+                            View Grades
+                        </button>
+
+                        <a class="btn btn-outline-primary"
+                           href="@($"/student/classoffering/{r.ClassOfferingId}/instructor")">
+                            Meet Your Instructor
+                        </a>
+
+                    </div>
+
+                </div>
+
+            </article>
+        }
+
+    </div>
 }
 
 @code {
     private bool loading = true;
+
     private readonly List<Row> rows = new();
 
     protected override async Task OnInitializedAsync()
@@ -77,9 +198,13 @@ else
         loading = true;
         rows.Clear();
 
-        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var authState =
+            await AuthStateProvider.GetAuthenticationStateAsync();
+
         var user = authState.User;
-        var userId = user.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        var userId = user.FindFirstValue(
+            ClaimTypes.NameIdentifier);
 
         if (string.IsNullOrWhiteSpace(userId))
         {
@@ -114,7 +239,8 @@ else
     }
 
     private void ViewGrades(int classOfferingId)
-        => Nav.NavigateTo($"/student/classoffering/{classOfferingId}/grades");
+        => Nav.NavigateTo(
+            $"/student/classoffering/{classOfferingId}/grades");
 
     private sealed class Row
     {
