@@ -4,6 +4,10 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.AspNetCore.Components.Forms
 @using System.IO
+@using System.Collections.Generic
+@using System.Linq
+@using System.Text.Json
+@using Microsoft.JSInterop
 @using System
 @using Microsoft.Extensions.Logging
 @using GradeProgressMonitoring.Services
@@ -11,6 +15,7 @@
 @attribute [Authorize(Roles = "Teacher")]
 @inject TeacherAssessmentService Service
 @inject AuthenticationStateProvider Auth
+@inject IJSRuntime IntroJS
 @inject ILogger<TeacherFacultyIntroduction> Logger
 
 <PageTitle>Student-Facing Introduction | STRIDE</PageTitle>
@@ -144,7 +149,7 @@
                     <option value="Professional">Professional</option>
                     <option value="Inspirational">Inspirational</option>
                 </select>
-                <button type="button" class="btn btn-primary mt-3" @onclick="Generate">Generate Introduction</button>
+                <button type="button" class="btn btn-primary mt-3" @onclick="GenerateAsync">Generate Introduction</button>
                 <label class="form-label mt-3" for="intro-article">Editable introduction</label>
                 <textarea id="intro-article" rows="14" class="form-control intro-essay" maxlength="12000" @bind="draft.Article" @bind:event="oninput"></textarea>
                 <button type="button" class="btn btn-outline-primary mt-3" @onclick="TogglePreview">@(showPreview ? "Hide Preview" : "Preview as Student")</button>
@@ -209,20 +214,102 @@
         publishConfirmed = false;
     }
 
-    private void Generate()
+    // Read visibly populated browser fields at the action boundary, even
+    // when browser autofill or restored values did not raise an input event.
+    private async Task SynchronizeEditorAsync(bool includeArticle)
+    {
+        await using var module = await IntroJS.InvokeAsync<IJSObjectReference>(
+            "import", "./js/faculty-introduction-editor.js");
+        await using var reference = await module.InvokeAsync<IJSStreamReference>(
+            "readIntroductionEditor", includeArticle);
+        await using var stream = await reference.OpenReadStreamAsync(maxAllowedSize: 256 * 1024);
+        var values = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream)
+            ?? throw new InvalidOperationException("The introduction fields could not be read. Refresh and try again.");
+
+        // The photograph itself stays in the existing server-side draft.
+        draft.HighestDegree = values["HighestDegree"];
+        draft.HighestDegreeInstitution = values["HighestDegreeInstitution"];
+        draft.CurrentDegree = values["CurrentDegree"];
+        draft.CurrentDegreeInstitution = values["CurrentDegreeInstitution"];
+        draft.ProfessionalCredentials = values["ProfessionalCredentials"];
+        draft.Expertise = values["Expertise"];
+        draft.Experience = values["Experience"];
+        draft.Achievements = values["Achievements"];
+        draft.PersonalLife = values["PersonalLife"];
+        draft.Interests = values["Interests"];
+        draft.TeachingPhilosophy = values["TeachingPhilosophy"];
+        draft.Advice = values["Advice"];
+        draft.Tone = values["Tone"];
+        if (includeArticle) draft.Article = values["Article"];
+        if (values.TryGetValue("PhotoCaption", out var caption)) draft.PhotoCaption = caption;
+        if (values.TryGetValue("PhotoConsent", out var consent)) draft.PhotoConsent = consent == "true";
+    }
+
+    private static string ComparableIntroductionText(string? value) =>
+        string.Join(" ", (value ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .TrimEnd('.', '!', '?');
+
+    private IEnumerable<(string Label, string Value)> IntroductionEntries()
+    {
+        yield return ("Highest degree", draft.HighestDegree);
+        if (!string.IsNullOrWhiteSpace(draft.HighestDegree))
+            yield return ("Degree institution", draft.HighestDegreeInstitution);
+        yield return ("Degree in progress", draft.CurrentDegree);
+        if (!string.IsNullOrWhiteSpace(draft.CurrentDegree))
+            yield return ("Current institution", draft.CurrentDegreeInstitution);
+        yield return ("Professional qualifications", draft.ProfessionalCredentials);
+        yield return ("Expertise", draft.Expertise);
+        yield return ("Experience", draft.Experience);
+        yield return ("Achievements", draft.Achievements);
+        yield return ("Personal background", draft.PersonalLife);
+        yield return ("Interests", draft.Interests);
+        yield return ("Teaching philosophy", draft.TeachingPhilosophy);
+        yield return ("Advice", draft.Advice);
+    }
+
+    private bool IsGenericArticleWithDetails()
+    {
+        if (faculty is null || !IntroductionEntries().Any(e => ComparableIntroductionText(e.Value).Length > 0))
+            return false;
+
+        var article = ComparableIntroductionText(draft.Article);
+        return new[] { "Warm", "Professional", "Inspirational" }.Any(tone =>
+            string.Equals(article, ComparableIntroductionText(
+                FacultyIntroductionText.Generate(faculty.InstructorName, new FacultyIntroductionDraft { Tone = tone })),
+                StringComparison.Ordinal));
+    }
+
+    private async Task GenerateAsync()
     {
         if (faculty is null || busy) return;
-        var generated = FacultyIntroductionText.Generate(faculty.InstructorName, draft);
-        if (generated.Length > FacultyIntroductionText.MaxArticleCharacters)
-        {
-            error = true; message = "The generated introduction is too long. Shorten your entries and try again.";
-            return;
-        }
-        draft.Article = generated;
-        showPreview = true;
-        publishConfirmed = false;
+        busy = true;
         error = false;
-        message = "Introduction generated. Review and edit it before publishing.";
+        message = null;
+        publishConfirmed = false;
+        try
+        {
+            await SynchronizeEditorAsync(includeArticle: false);
+            var generated = FacultyIntroductionText.Generate(faculty.InstructorName, draft);
+            if (generated.Length > FacultyIntroductionText.MaxArticleCharacters)
+                throw new InvalidOperationException("The generated introduction is too long. Shorten your entries and try again.");
+
+            var expected = IntroductionEntries()
+                .Select(e => (e.Label, Value: ComparableIntroductionText(e.Value)))
+                .Where(e => e.Value.Length > 0).ToList();
+            var actual = ComparableIntroductionText(generated);
+            var missing = expected.Where(e => !actual.Contains(e.Value, StringComparison.Ordinal))
+                .Select(e => e.Label).ToArray();
+
+            if (missing.Length > 0)
+                throw new InvalidOperationException("The generated introduction omitted: " +
+                    string.Join(", ", missing) + ". Your existing article was kept. Review your entries and try again.");
+
+            draft.Article = generated;
+            showPreview = true;
+            message = $"Introduction generated from {expected.Count} populated background fields. Review and edit it before publishing.";
+        }
+        catch (Exception ex) { OnError(ex); }
+        finally { busy = false; }
     }
 
     private void TogglePreview() => showPreview = !showPreview;
@@ -271,6 +358,9 @@
         try
         {
             var actor = (await Auth.GetAuthenticationStateAsync()).User;
+            await SynchronizeEditorAsync(includeArticle: true);
+            if (publish && IsGenericArticleWithDetails())
+                throw new InvalidOperationException("Your introduction contains only the opening and closing paragraphs, although your background fields are populated. Generate your full introduction and review it before publishing.");
             ApplyState(await Service.SaveMyIntroductionAsync(actor, draft, revision, publish));
             message = publish ? "Your introduction has been published to enrolled students." : "Private draft saved. The published article is unchanged.";
         }
